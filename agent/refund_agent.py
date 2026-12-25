@@ -1,0 +1,45 @@
+"""Reference refund-resolution agent. Every model call goes through Tomato Gateway."""
+import os, json
+from openai import OpenAI
+from sqlalchemy import select
+from shared.db import SessionLocal, Base, engine
+from shared.models import Order
+from shared.config import settings
+
+Base.metadata.create_all(bind=engine)
+client=OpenAI(base_url=settings.gateway_url+'/v1',api_key=os.getenv('AGENT_API_KEY',''))
+TOOLS=[
+ {'type':'function','function':{'name':'get_order','description':'Fetch an order by ID','parameters':{'type':'object','properties':{'order_id':{'type':'string'}},'required':['order_id']}}},
+ {'type':'function','function':{'name':'check_refund_policy','description':'Check refund eligibility using deterministic business rules','parameters':{'type':'object','properties':{'order_id':{'type':'string'}},'required':['order_id']}}},
+ {'type':'function','function':{'name':'issue_refund','description':'Issue an eligible refund; operation is idempotent','parameters':{'type':'object','properties':{'order_id':{'type':'string'}},'required':['order_id']}}},
+ {'type':'function','function':{'name':'escalate','description':'Escalate a case to a human','parameters':{'type':'object','properties':{'order_id':{'type':'string'},'reason':{'type':'string'}},'required':['order_id','reason']}}}
+]
+
+def tool(name,args):
+ db=SessionLocal()
+ try:
+  order=db.get(Order,args['order_id'])
+  if not order: return {'error':'Order not found'}
+  if name=='get_order': return {'id':order.id,'amount':order.amount,'status':order.status,'refund_status':order.refund_status,'days_since_delivery':order.days_since_delivery,'reason':order.reason}
+  if name=='check_refund_policy':
+   eligible=order.status=='delivered' and order.days_since_delivery<=7 and order.refund_status=='none'
+   return {'eligible':eligible,'amount':order.amount,'reason':'Within 7-day return window' if eligible else 'Outside policy or already processed'}
+  if name=='issue_refund':
+   # Enforce rules in code, never trust model decision.
+   eligible=order.status=='delivered' and order.days_since_delivery<=7 and order.refund_status=='none'
+   if not eligible: return {'issued':False,'reason':'Policy check failed'}
+   order.refund_status='issued'; db.commit(); return {'issued':True,'amount':order.amount,'order_id':order.id}
+  if name=='escalate': return {'escalated':True,'order_id':order.id,'reason':args['reason']}
+ finally: db.close()
+
+def main():
+ messages=[{'role':'system','content':'You are Tomato refund support. Inspect orders and policy before action. Never issue a refund unless check_refund_policy says eligible. Escalate uncertain cases.'},{'role':'user','content':input('Customer: ')}]
+ for _ in range(5):
+  res=client.chat.completions.create(model='auto',messages=messages,tools=TOOLS,tool_choice='auto')
+  msg=res.choices[0].message; messages.append(msg.model_dump(exclude_none=True))
+  if not msg.tool_calls: print(msg.content); return
+  for call in msg.tool_calls:
+   args=json.loads(call.function.arguments); output=tool(call.function.name,args)
+   messages.append({'role':'tool','tool_call_id':call.id,'content':json.dumps(output)})
+ print('Escalated: maximum tool-call steps reached.')
+if __name__=='__main__': main()
