@@ -21,7 +21,10 @@ Tomato teams / refund agent
              Neon/local Postgres + pgvector
                          ^
           Platform API :8001 <--> Streamlit :8501
-          teams / keys / policies / prompts / dashboard / evals
+          teams / keys / policies / prompts / evals / experiments
+          MCP analytics :8002 (authenticated, read-only tools)
+                         \
+                          +--> sampled shadow queue -> shadow worker
 ```
 
 ## What is implemented
@@ -29,19 +32,22 @@ Tomato teams / refund agent
 - `POST /v1/chat/completions`: OpenAI-style request/response, SSE streaming, standard tool definitions/tool calls forwarded to providers.
 - Per-team bearer keys stored as SHA-256 hashes; `auto` and unknown model names use the team's routing policy.
 - Groq, Gemini OpenAI-compatible adapters, and deterministic mock provider.
-- Cheapest / fastest (initial provider preference) / best-quality routing, retries with exponential backoff, Redis circuit breaker and request-scoped `X-Tomato-Chaos: fail-provider=<name>`.
-- Per-team RPM enforcement and atomic Redis INR/token reservations with reconciliation from provider usage when returned.
-- Phone, email, Aadhaar and PAN redaction before provider requests; keyword blocked-topic policy.
-- Exact Redis cache plus optional pgvector semantic cache. Semantic matching is scoped by team, route/parameters and extracted identifiers; tool calls and PII requests are not cached. Gemini embedding API is used only when configured.
-- JSON-schema response validation and one repair attempt (non-streaming requests).
+- Cheapest, rolling-p50 fastest, and best-quality routing; transient retry/backoff, Redis circuit breaker, and request-scoped `X-Tomato-Chaos: fail-provider=<name>`.
+- Per-team RPM enforcement and atomic Redis INR/token reservations based on estimated maximum request size, reconciled with provider usage.
+- Phone, email, Aadhaar, and PAN redaction, including Devanagari digits; keyword and optional embedding-based blocked-topic policy.
+- Exact Redis cache plus optional pgvector semantic cache. Team, prompt/context, route, parameters, and identifiers scope matches; tool and PII requests bypass cache.
+- JSON-schema validation and one repair cycle. Schema-constrained streams are buffered and validated before SSE is emitted.
 - Prompt registry with immutable versions and production promotion without redeployment.
-- Redis Stream trace events and independent worker writing traces to Postgres; dashboard metrics.
+- Redis Stream trace events and idempotent trace worker; dashboard p50/p95, error rate, spend, and cache metrics.
+- Persisted evaluation datasets/runs/results, sticky weighted A/B experiments, feedback, and sampled tool-free shadow comparisons.
 - Refund agent with `get_order`, `check_refund_policy`, `issue_refund`, `escalate`; policy is enforced in code and refund issuance is idempotent.
-- Streamlit team and prompt admin UI.
+- Streamlit team/key/budget/policy, prompt promotion, and experiment admin UI.
+- Authenticated HTTP MCP analytics tools for top team spend, error rate,
+  and cache hit rate.
 
 ## Important implementation limits to disclose
 
-This is a working hackathon baseline and needs hardening before production. Provider pricing constants are illustrative INR estimates and must be updated from current provider price/usage documentation. `fastest` currently uses a static preference order rather than a statistically robust rolling p50. Streaming usage depends on provider support for usage chunks; where usage is omitted, accounting cannot match provider billing exactly. The repair path and schema validation are for non-streaming completions. PII regex coverage is heuristic and does not guarantee detection of every split/chunked or Hindi-context PII case. Semantic cache is optional and gracefully falls back when embeddings/pgvector are unavailable. Budget reservations are conservative; Redis is the cross-instance enforcement source. The free hosting plan sleeps and has quotas; it cannot guarantee high availability.
+Provider prices are illustrative INR estimates and must be updated from provider documentation. Budget reservations use conservative estimated output limits and reconcile on provider usage; exact provider billing depends on provider usage reporting. Topic embeddings and semantic cache gracefully fall back when Gemini/pgvector are unavailable. Hindi PII covers Devanagari digit normalization with existing patterns and remains heuristic. A/B assignment is sticky when clients send `user` or `X-Tomato-Sticky-Key`; otherwise a request ID is used. Shadow execution is best effort and queued through Redis. Free hosting sleeps and has quotas, so it cannot guarantee high availability.
 
 Do not claim that all M1–M8 acceptance criteria are fully production-complete without running the listed tests and completing the hardening items below. In particular, benchmark 50 concurrent streams locally and publish measured results rather than inventing numbers.
 
@@ -62,6 +68,7 @@ Do not claim that all M1–M8 acceptance criteria are fully production-complete 
    ```
 
 3. Add your `GROQ_API_KEY` and `GEMINI_API_KEY` to `.env`. Keep `.env` out of Git. Set a new `ADMIN_TOKEN`.
+   Set a separate high-entropy `MCP_TOKEN` to protect the read-only MCP endpoint.
 4. Start services:
 
    ```bash
@@ -74,6 +81,7 @@ Do not claim that all M1–M8 acceptance criteria are fully production-complete 
    - Platform: http://localhost:8001/health
    - Swagger: http://localhost:8000/docs and http://localhost:8001/docs
    - Admin UI: http://localhost:8501
+   - MCP Streamable HTTP endpoint: http://localhost:8002/mcp (Bearer `MCP_TOKEN`)
 
 6. Create a team/key using the platform API:
 
@@ -163,6 +171,37 @@ curl -X POST http://localhost:8001/api/prompts/refund_triage/promote/2 \
 
 Use it from the gateway with `prompt_name` and `prompt_variables` fields in the chat request.
 
+## MCP analytics tools
+
+The MCP service exposes `top_spending_team`, `error_rate`, and `cache_stats`.
+Each tool accepts an optional `day` argument in `YYYY-MM-DD` format and
+defaults to yesterday. Connect an MCP client to `http://localhost:8002/mcp`
+with `Authorization: Bearer $MCP_TOKEN`. The endpoint returns only aggregate
+trace metrics and is read-only.
+
+## Experiments and evaluations
+
+Create an A/B experiment through `POST /api/experiments` using two variants
+with provider and positive weight fields. Clients can make assignments sticky
+by sending `X-Tomato-Sticky-Key` (or the OpenAI `user` field). Read variant
+metrics at `/api/experiments/{id}/report`; post feedback to
+`/api/experiments/{id}/feedback` with request ID, variant, and a 0–1 score.
+
+Create a shadow experiment with a candidate provider and `sample_rate` between
+0 and 1. Sampled tool-free requests are queued to Redis; the shadow worker
+stores latency, cost, errors, and answer similarity without exposing candidate
+answers. Use the same report endpoint for the aggregate.
+
+To run the persisted four-way eval, set `EVAL_API_KEY` to a team key and run:
+
+```bash
+docker compose exec platform python -m workers.eval_runner
+```
+
+The runner creates the 20-case dataset and two immutable prompt versions when
+needed, records each run/result in Postgres, and writes `eval_report.json` in
+its working directory.
+
 ## Tests
 
 ```bash
@@ -179,26 +218,36 @@ pytest -q
 - Deploy gateway and platform as separate Render web services from the same public repo and Dockerfile, with different start commands:
   - `uvicorn gateway.main:app --host 0.0.0.0 --port $PORT`
   - `uvicorn platform_service.main:app --host 0.0.0.0 --port $PORT`
-- Deploy trace worker as a separate process only if the hosting tier supports it; otherwise use the platform container's worker process/supervisor. The Compose configuration runs it separately locally.
+- The Render platform service starts trace and shadow consumers as background threads with `RUN_INLINE_WORKERS=true`; Compose runs both workers as separate services.
 - Deploy Streamlit Community Cloud with `ui/admin.py`, and set `PLATFORM_URL` and `ADMIN_TOKEN` secrets.
 - Set all provider keys as deployment secrets. Never commit `.env` or keys.
 - Free Render web services sleep after inactivity and free plans may not provide durable background workers. Wake both services before a demo and keep the gateway warm during the judging window.
 
 ## Load test and engineering evidence
 
-Do not put made-up performance numbers in the submission. Run the benchmark on the machine used for development, record CPU/RAM, and report provider-excluded gateway overhead. Add a Locust scenario for 50 concurrent SSE users before claiming G2. A free cloud instance is unlikely to meet the 50 ms p95 target. Provider rate limits and Redis/database quotas are likely first bottlenecks at 10x.
+The Locust scenario sends concurrent SSE requests to the mock provider and
+reports `gateway-overhead-estimate` by subtracting the provider duration
+comment from client-observed stream time. Run 50 users with:
 
-## Suggested next hardening tasks
+```bash
+TEAM_API_KEY=YOUR_KEY locust -f locustfile.py --headless -u 50 -r 10 -t 5m --host http://localhost:8000
+```
 
-1. Add rolling latency windows for `fastest` routing and provider-specific concurrency pools.
-2. Add robust retry classification (retry only 429, 5xx and timeout; respect `Retry-After`).
-3. Persist provider-native usage for every streaming/non-streaming response and reconcile estimated reservations on all failure paths.
-4. Buffer schema-constrained streams and perform JSON validation/repair before emitting SSE.
-5. Add Hindi/Devanagari digit normalization and PII tests; handle PII in tool arguments and split streamed output safely.
-6. Add embedding-based blocked-topic similarity, cache eviction/index tuning and cache correctness tests.
-7. Add eval dataset/results/run tables and a full four-way prompt-version × provider report; current `workers/eval_runner.py` is a starter runner.
-8. Add shadow traffic, MCP server and sticky A/B routing if time permits.
-9. Add migrations with Alembic, structured redacted logs, auth rotation, tenant-scoped admin roles, CI and integration tests.
+The timing is an estimate: it includes client/network overhead and subtracts
+provider stream time measured in the gateway. Run it on the machine used for
+development, record CPU/RAM, and publish the actual p95. No benchmark was run
+for this update, so no performance number is claimed. A free cloud instance
+is unlikely to meet the 50 ms p95 target. Provider rate limits and Redis/
+database quotas are likely first bottlenecks at 10x.
+
+## Remaining operational checks
+
+1. Run the complete test suite and integration checks with Python 3.11+ and Docker.
+2. Verify real Groq/Gemini streaming, tools, chaos fallback, provider usage, and quota behavior.
+3. Run the 50-stream Locust test and publish machine specs and measured p95; do not infer or invent results.
+4. Deploy from `render.yaml`, set all `sync:false` secrets, and verify health, MCP auth, eval hooks, and inline workers.
+5. Run A/B and shadow experiments against the deployed service and retain their reports.
+6. Add Alembic migrations, tenant-scoped admin roles, and CI before production use.
 
 ## Walkthrough talking points
 

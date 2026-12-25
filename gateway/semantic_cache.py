@@ -9,11 +9,18 @@ from shared.db import engine
 
 def scope_and_text(team_id:int, payload:dict):
     messages=payload.get('messages',[])
-    content=' '.join(str(m.get('content','')) for m in messages if isinstance(m,dict))
+    user_indexes=[i for i,m in enumerate(messages) if isinstance(m,dict) and m.get('role')=='user' and isinstance(m.get('content'),str)]
+    query_index=user_indexes[-1] if user_indexes else len(messages)-1
+    query_message=messages[query_index] if messages else {}
+    content=str(query_message.get('content','')) if isinstance(query_message,dict) else ''
+    # Earlier turns and non-user context are exact-match scope. Only the
+    # latest user text is eligible for paraphrase matching.
+    context=[m for i,m in enumerate(messages) if i!=query_index]
     # IDs and numeric literals are exact-match constraints to avoid order/account mix-ups.
     identifiers=re.findall(r'\b[A-Za-z]*[-_]?[A-Za-z]*\d+[A-Za-z0-9_-]*\b|\b\d+(?:\.\d+)?\b',content)
     scope={k:v for k,v in payload.items() if k not in ('messages','stream')}
     scope['identifiers']=identifiers
+    scope['context']=context
     raw=json.dumps({'team':team_id,'scope':scope},sort_keys=True,default=str)
     return hashlib.sha256(raw.encode()).hexdigest(),content
 

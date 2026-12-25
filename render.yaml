@@ -7,6 +7,22 @@ services:
     envVars:
       - key: PYTHONPATH
         value: /app
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: llama-3.3-70b-versatile
+      - key: GEMINI_MODEL
+        value: gemini-2.0-flash
+      - key: ENABLE_EVAL_HOOKS
+        value: 'true'
   - type: web
     name: tomato-platform
     runtime: docker
@@ -15,3 +31,31 @@ services:
     envVars:
       - key: PYTHONPATH
         value: /app
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: ADMIN_TOKEN
+        sync: false
+      - key: ENABLE_EVAL_HOOKS
+        value: 'true'
+      - key: RUN_INLINE_WORKERS
+        value: 'true'
+      - key: GATEWAY_URL
+        sync: false
+  - type: web
+    name: tomato-mcp
+    runtime: docker
+    dockerCommand: uvicorn mcp_server.server:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHONPATH
+        value: /app
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: MCP_TOKEN
+        sync: false

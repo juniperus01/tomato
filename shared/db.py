@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
 from shared.config import settings
 
@@ -7,6 +7,26 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False
 
 class Base(DeclarativeBase):
     pass
+
+def create_schema():
+    """Create missing tables while serializing simultaneous service startups."""
+    if engine.dialect.name != 'postgresql':
+        Base.metadata.create_all(bind=engine)
+        return
+    with engine.connect() as conn:
+        conn.execute(text('SELECT pg_advisory_lock(1414480717)'))
+        try:
+            Base.metadata.create_all(bind=conn)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            try:
+                conn.execute(text('SELECT pg_advisory_unlock(1414480717)'))
+                conn.commit()
+            except Exception:
+                conn.rollback()
 
 # pgvector is optional for local startup; semantic cache gracefully disables if unavailable.
 try:

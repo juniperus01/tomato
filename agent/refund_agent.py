@@ -1,12 +1,12 @@
 """Reference refund-resolution agent. Every model call goes through Tomato Gateway."""
 import os, json
 from openai import OpenAI
-from sqlalchemy import select
-from shared.db import SessionLocal, Base, engine
+from sqlalchemy import select, update
+from shared.db import SessionLocal, create_schema
 from shared.models import Order
 from shared.config import settings
 
-Base.metadata.create_all(bind=engine)
+create_schema()
 client=OpenAI(base_url=settings.gateway_url+'/v1',api_key=os.getenv('AGENT_API_KEY',''))
 TOOLS=[
  {'type':'function','function':{'name':'get_order','description':'Fetch an order by ID','parameters':{'type':'object','properties':{'order_id':{'type':'string'}},'required':['order_id']}}},
@@ -25,10 +25,15 @@ def tool(name,args):
    eligible=order.status=='delivered' and order.days_since_delivery<=7 and order.refund_status=='none'
    return {'eligible':eligible,'amount':order.amount,'reason':'Within 7-day return window' if eligible else 'Outside policy or already processed'}
   if name=='issue_refund':
-   # Enforce rules in code, never trust model decision.
-   eligible=order.status=='delivered' and order.days_since_delivery<=7 and order.refund_status=='none'
-   if not eligible: return {'issued':False,'reason':'Policy check failed'}
-   order.refund_status='issued'; db.commit(); return {'issued':True,'amount':order.amount,'order_id':order.id}
+   # Conditional update makes issuance atomic under concurrent retries.
+   if order.refund_status=='issued':
+    return {'issued':True,'already_issued':True,'amount':order.amount,'order_id':order.id}
+   result=db.execute(update(Order).where(Order.id==order.id,Order.status=='delivered',Order.days_since_delivery<=7,Order.refund_status=='none').values(refund_status='issued'))
+   db.commit()
+   if result.rowcount==1: return {'issued':True,'already_issued':False,'amount':order.amount,'order_id':order.id}
+   db.refresh(order)
+   if order.refund_status=='issued': return {'issued':True,'already_issued':True,'amount':order.amount,'order_id':order.id}
+   return {'issued':False,'reason':'Policy check failed'}
   if name=='escalate': return {'escalated':True,'order_id':order.id,'reason':args['reason']}
  finally: db.close()
 

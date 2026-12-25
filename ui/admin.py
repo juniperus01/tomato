@@ -1,4 +1,4 @@
-import streamlit as st, requests, os
+import streamlit as st, requests, os, json
 st.set_page_config(page_title='Tomato AI Platform',layout='wide')
 st.title('🍅 Tomato AI Platform')
 base=os.getenv('PLATFORM_URL','http://localhost:8001'); token=os.getenv('ADMIN_TOKEN','change-me')
@@ -19,9 +19,86 @@ with st.form('team'):
   if result.ok: st.success('Team created. Copy this key now:'); st.code(result.json()['api_key'])
   else: st.error(result.text)
 
+st.subheader('Teams, budgets, policies and keys')
+teams_response=requests.get(base+'/api/teams',headers=headers,timeout=10)
+if teams_response.ok:
+ teams=teams_response.json()
+ if teams:
+  st.dataframe(teams,use_container_width=True)
+  selected=st.selectbox('Team',teams,format_func=lambda t:f"{t['name']} (#{t['id']})",key='managed_team')
+  with st.form('team-settings'):
+   new_rpm=st.number_input('RPM',1,100000,int(selected['rpm']))
+   new_budget=st.number_input('Budget INR',0.01,10000000.0,float(selected['budget_inr']))
+   new_tokens=st.number_input('Token budget',1,100000000,int(selected.get('token_budget',100000)))
+   new_policy=st.selectbox('Policy',['cheapest','fastest','best_quality'],index=['cheapest','fastest','best_quality'].index(selected['policy']))
+   save_team=st.form_submit_button('Save team settings')
+  if save_team:
+   result=requests.patch(f"{base}/api/teams/{selected['id']}",headers=headers,json={'rpm':new_rpm,'budget_inr':new_budget,'token_budget':new_tokens,'policy':new_policy},timeout=10)
+   st.success('Saved') if result.ok else st.error(result.text)
+  keys_response=requests.get(f"{base}/api/teams/{selected['id']}/keys",headers=headers,timeout=10)
+  if keys_response.ok:
+   keys=keys_response.json(); st.dataframe(keys,use_container_width=True)
+   with st.form('new-team-key'):
+    label=st.text_input('New key label','rotated')
+    create_key=st.form_submit_button('Create API key')
+   if create_key:
+    result=requests.post(f"{base}/api/teams/{selected['id']}/keys",headers=headers,json={'label':label},timeout=10)
+    if result.ok: st.success('Copy this key now; it is only shown once.'); st.code(result.json()['api_key'])
+    else: st.error(result.text)
+   active_keys=[k for k in keys if k['active']]
+   if active_keys:
+    revoke=st.selectbox('Deactivate key',active_keys,format_func=lambda k:f"{k['label']} (#{k['id']})")
+    if st.button('Deactivate selected key'):
+     result=requests.patch(f"{base}/api/keys/{revoke['id']}",headers=headers,json={'active':False},timeout=10)
+     st.success('Key deactivated') if result.ok else st.error(result.text)
+ else: st.info('No teams yet.')
+else: st.error(teams_response.text)
+
 st.subheader('Prompt registry')
 with st.form('prompt'):
  pname=st.text_input('Prompt name'); template=st.text_area('Template (Python format variables)'); create=st.form_submit_button('Create new immutable version')
  if create:
   result=requests.post(base+'/api/prompts',headers=headers,json={'name':pname,'template':template},timeout=10)
   st.write(result.json() if result.ok else result.text)
+
+prompts_response=requests.get(base+'/api/prompts',headers=headers,timeout=10)
+if prompts_response.ok and prompts_response.json():
+ prompt_options=prompts_response.json()
+ selected_prompt=st.selectbox('Prompt to promote',prompt_options,format_func=lambda p:p['name'])
+ selected_version=st.selectbox('Version',selected_prompt['versions'])
+ if st.button('Promote version'):
+  result=requests.post(f"{base}/api/prompts/{selected_prompt['name']}/promote/{selected_version}",headers=headers,timeout=10)
+  st.success('Promoted') if result.ok else st.error(result.text)
+
+st.subheader('Experiments')
+with st.form('experiment-create'):
+ exp_name=st.text_input('Experiment name')
+ exp_kind=st.selectbox('Kind',['ab','shadow'])
+ exp_team=st.number_input('Team ID (0 = all teams)',0,100000,0)
+ if exp_kind=='ab':
+  exp_config=st.text_area('Config JSON','{"variants":[{"name":"control","provider":"groq","weight":50},{"name":"candidate","provider":"gemini","weight":50}]}')
+ else:
+  exp_config=st.text_area('Config JSON','{"candidate":"gemini","sample_rate":0.1}')
+ create_exp=st.form_submit_button('Create experiment')
+if create_exp:
+ try:
+  payload={'name':exp_name,'kind':exp_kind,'team_id':int(exp_team) or None,'config':json.loads(exp_config)}
+  result=requests.post(base+'/api/experiments',headers=headers,json=payload,timeout=10)
+  st.write(result.json() if result.ok else result.text)
+ except json.JSONDecodeError as exc: st.error(f'Invalid JSON: {exc}')
+exp_response=requests.get(base+'/api/experiments',headers=headers,timeout=10)
+if exp_response.ok:
+ for experiment in exp_response.json():
+  st.write(experiment)
+  report=requests.get(f"{base}/api/experiments/{experiment['id']}/report",headers=headers,timeout=10)
+  if report.ok: st.json(report.json())
+  if experiment['kind']=='ab':
+   variants=[v['name'] for v in experiment['config'].get('variants',[])]
+   with st.form(f"feedback-{experiment['id']}"):
+    feedback_request=st.text_input('Tomato request ID')
+    feedback_variant=st.selectbox('Variant',variants,key=f"variant-{experiment['id']}")
+    feedback_score=st.slider('Feedback score',0.0,1.0,0.5,0.05,key=f"score-{experiment['id']}")
+    submit_feedback=st.form_submit_button('Record experiment feedback')
+   if submit_feedback:
+    result=requests.post(f"{base}/api/experiments/{experiment['id']}/feedback",headers=headers,json={'request_id':feedback_request,'variant':feedback_variant,'score':feedback_score},timeout=10)
+    st.success('Feedback recorded') if result.ok else st.error(result.text)

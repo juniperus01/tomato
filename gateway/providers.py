@@ -31,11 +31,15 @@ class ProviderFailure(Exception):
         provider,
         message,
         status_code=None,
-        quota_exhausted=False
+        quota_exhausted=False,
+        retryable=False,
+        retry_after=None
     ):
         self.provider = provider
         self.status_code = status_code
         self.quota_exhausted = quota_exhausted
+        self.retryable = retryable
+        self.retry_after = retry_after
 
         super().__init__(message)
 
@@ -71,11 +75,18 @@ def is_quota_exhausted(exc):
 
 
 def wrap_provider_error(provider_name, exc):
+    status_code = getattr(exc, 'status_code', None)
+    headers = getattr(getattr(exc, 'response', None), 'headers', {}) or {}
+    retryable = (status_code == 408 or status_code == 429 or
+                 isinstance(status_code, int) and status_code >= 500 or
+                 'timeout' in type(exc).__name__.lower())
     return ProviderFailure(
         provider_name,
         str(exc),
-        status_code=getattr(exc, 'status_code', None),
-        quota_exhausted=is_quota_exhausted(exc)
+        status_code=status_code,
+        quota_exhausted=is_quota_exhausted(exc),
+        retryable=retryable,
+        retry_after=headers.get('retry-after') if hasattr(headers, 'get') else None
     )
 
 

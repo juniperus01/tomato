@@ -1,6 +1,7 @@
 
 from gateway.providers import PROVIDERS, PRICES
 from gateway.resilience import breaker_allows
+from gateway.latency import p50
 
 
 async def order_providers(policy: str, chaos_provider: str | None = None):
@@ -13,8 +14,16 @@ async def order_providers(policy: str, chaos_provider: str | None = None):
             reverse=True
         )
     elif policy == "fastest":
-        # Keep the existing preferred order for fastest routing.
-        pass
+        # Use a rolling median when enough successful samples exist.
+        # Keep the stable initial preference until each provider has data.
+        preference = {name: index for index, name in enumerate(real_providers)}
+        samples = {name: p50(name) for name in real_providers}
+        real_providers.sort(
+            key=lambda name: (
+                samples[name] is None,
+                samples[name] if samples[name] is not None else preference[name]
+            )
+        )
     else:
         # Default / cheapest policy.
         real_providers.sort(

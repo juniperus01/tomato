@@ -13,9 +13,13 @@ def eligible(payload: dict, redaction_map: dict) -> bool:
 def get(team_id, payload):
     r=client()
     if not r: return None
-    value=r.get(cache_key(team_id,payload))
-    return json.loads(value) if value else None
+    try:
+        value=r.get(cache_key(team_id,payload))
+        return json.loads(value) if value else None
+    except Exception: return None
 
 def put(team_id,payload,result):
     r=client()
-    if r: r.setex(cache_key(team_id,payload), settings.cache_ttl_seconds, json.dumps(result,default=str))
+    if r:
+        try: r.setex(cache_key(team_id,payload), settings.cache_ttl_seconds, json.dumps(result,default=str))
+        except Exception: return

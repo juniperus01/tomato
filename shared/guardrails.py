@@ -9,6 +9,8 @@ PATTERNS = [
     ('PAN', re.compile(r'\b[A-Z]{5}\d{4}[A-Z]\b', re.I)),
 ]
 
+DEVANAGARI_DIGITS = str.maketrans('०१२३४५६७८९', '0123456789')
+
 @dataclass
 class Redaction:
     text: str
@@ -17,11 +19,14 @@ class Redaction:
 def redact(text: str) -> Redaction:
     mapping = {}
     for kind, pattern in PATTERNS:
-        def replace(m):
+        # Translating these digits preserves string length, so match offsets
+        # still point to the original text used in the restoration map.
+        normalized = text.translate(DEVANAGARI_DIGITS)
+        matches = list(pattern.finditer(normalized))
+        for m in reversed(matches):
             token = f'[[{kind}_{len(mapping)+1}]]'
-            mapping[token] = m.group(0)
-            return token
-        text = pattern.sub(replace, text)
+            mapping[token] = text[m.start():m.end()]
+            text = text[:m.start()] + token + text[m.end():]
     return Redaction(text, mapping)
 
 def restore(text: str, mapping: dict[str, str]) -> str:

@@ -1,5 +1,7 @@
+import json, math
 from fastapi import HTTPException
 from shared.redis_client import client
+from shared.config import settings
 from gateway.providers import PRICES
 
 # Redis Lua makes the reservation atomic across gateway instances.
@@ -13,13 +15,31 @@ redis.call('INCRBYFLOAT',KEYS[1],amount); redis.call('EXPIRE',KEYS[1],86400); re
 
 def check_rpm(team_id, rpm):
     r=client()
-    if not r: return
+    if not r:
+        if settings.app_env.lower()=='production': raise HTTPException(503,{'error':{'message':'Rate-limit backend unavailable','type':'service_unavailable'}})
+        return
     key=f'rpm:{team_id}:{__import__("time").time_ns()//60_000_000_000}'
-    n=r.incr(key); r.expire(key,70)
+    try: n=r.incr(key); r.expire(key,70)
+    except Exception as exc: raise HTTPException(503,{'error':{'message':'Rate-limit backend unavailable','type':'service_unavailable'}}) from exc
     if n>rpm: raise HTTPException(429, {'error':{'message':'requests_per_minute limit exceeded','type':'rate_limit_error'}}, headers={'Retry-After':'60'})
+
+def estimate_request(payload):
+    messages = payload.get('messages', [])
+    input_tokens = max(1, math.ceil(len(json.dumps(messages, ensure_ascii=False, default=str)) / 4))
+    output_limit = payload.get('max_completion_tokens', payload.get('max_tokens', 4096))
+    try: output_tokens = max(1, int(output_limit))
+    except (TypeError, ValueError): output_tokens = 4096
+    max_input_rate = max(PRICES[name]['input'] for name in ('groq','gemini'))
+    max_output_rate = max(PRICES[name]['output'] for name in ('groq','gemini'))
+    estimated_tokens = input_tokens + output_tokens
+    estimated_inr = (input_tokens * max_input_rate + output_tokens * max_output_rate) / 1000
+    return estimated_inr, estimated_tokens
+
 
 def reserve(team, estimated_inr=0.02, estimated_tokens=1000):
     r=client()
+    if not r and settings.app_env.lower()=='production':
+        raise HTTPException(503,{'error':{'message':'Budget backend unavailable','type':'service_unavailable'}})
     if r:
         script="""
         local money=tonumber(redis.call('GET',KEYS[1]) or '0')
@@ -29,7 +49,8 @@ def reserve(team, estimated_inr=0.02, estimated_tokens=1000):
         redis.call('INCRBYFLOAT',KEYS[1],ARGV[1]); redis.call('INCRBY',KEYS[2],ARGV[3])
         redis.call('EXPIRE',KEYS[1],86400); redis.call('EXPIRE',KEYS[2],86400); return 1
         """
-        result=r.eval(script,2,f'budget:{team.id}',f'tokens:{team.id}',estimated_inr,team.budget_inr,estimated_tokens,team.token_budget)
+        try: result=r.eval(script,2,f'budget:{team.id}',f'tokens:{team.id}',estimated_inr,team.budget_inr,estimated_tokens,team.token_budget)
+        except Exception as exc: raise HTTPException(503,{'error':{'message':'Budget backend unavailable','type':'service_unavailable'}}) from exc
         if result==-1: raise HTTPException(429, {'error':{'message':'INR budget exceeded','type':'budget_exceeded'}})
         if result==-2: raise HTTPException(429, {'error':{'message':'Token budget exceeded','type':'token_budget_exceeded'}})
     elif team.spent_inr+estimated_inr>team.budget_inr:

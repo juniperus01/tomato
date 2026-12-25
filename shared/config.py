@@ -15,8 +15,28 @@ class Settings(BaseSettings):
     enable_eval_hooks: bool = False
     cache_ttl_seconds: int = 300
     cache_similarity_threshold: float = 0.92
+    blocked_topic_similarity_threshold: float = 0.76
     max_retries: int = 2
     breaker_failures: int = 3
     breaker_cooldown_seconds: int = 30
+    run_inline_workers: bool = False
 
 settings = Settings()
+
+
+def validate_production_config(service: str, *, require_providers: bool = False,
+                               require_redis: bool = True,
+                               require_admin: bool = False,
+                               require_mcp: bool = False) -> None:
+    if settings.app_env.lower() != 'production':
+        return
+    if 'localhost' in settings.database_url or not settings.database_url:
+        raise RuntimeError('Production requires a reachable DATABASE_URL')
+    if require_redis and ('localhost' in settings.redis_url or not settings.redis_url):
+        raise RuntimeError('Production requires a reachable REDIS_URL')
+    if require_providers and (not settings.groq_api_key or not settings.gemini_api_key):
+        raise RuntimeError('Production gateway requires GROQ_API_KEY and GEMINI_API_KEY')
+    if require_admin and settings.admin_token in ('', 'change-me'):
+        raise RuntimeError('Production control plane requires a unique ADMIN_TOKEN')
+    if require_mcp and not __import__('os').getenv('MCP_TOKEN'):
+        raise RuntimeError('Production MCP service requires MCP_TOKEN')
