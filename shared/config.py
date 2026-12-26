@@ -3,7 +3,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file='.env', extra='ignore')
     app_env: str = 'development'
-    database_url: str = 'postgresql+psycopg://tomato:tomato@localhost:5432/tomato'
+    database_url: str = 'sqlite:///./tomato.db'
     redis_url: str = 'redis://localhost:6379/0'
     groq_api_key: str = ''
     gemini_api_key: str = ''
@@ -30,7 +30,8 @@ def validate_production_config(service: str, *, require_providers: bool = False,
                                require_mcp: bool = False) -> None:
     if settings.app_env.lower() != 'production':
         return
-    if 'localhost' in settings.database_url or not settings.database_url:
+    if (not settings.database_url or 'localhost' in settings.database_url
+            or settings.database_url.startswith('sqlite')):
         raise RuntimeError('Production requires a reachable DATABASE_URL')
     if require_redis and ('localhost' in settings.redis_url or not settings.redis_url):
         raise RuntimeError('Production requires a reachable REDIS_URL')
