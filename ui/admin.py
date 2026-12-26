@@ -1,7 +1,12 @@
 import streamlit as st, requests, os, json
 st.set_page_config(page_title='Tomato AI Platform',layout='wide')
 st.title('🍅 Tomato AI Platform')
-base=os.getenv('PLATFORM_URL','http://localhost:8001'); token=os.getenv('ADMIN_TOKEN','change-me')
+def configured_value(name,default):
+ value=os.getenv(name)
+ if value: return value
+ try: return st.secrets.get(name,default)
+ except (FileNotFoundError,AttributeError): return default
+base=configured_value('PLATFORM_URL','http://localhost:8001'); token=configured_value('ADMIN_TOKEN','change-me')
 headers={'Authorization':f'Bearer {token}'}
 try:
  data=requests.get(base+'/api/dashboard',headers=headers,timeout=5).json()
