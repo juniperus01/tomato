@@ -213,14 +213,14 @@ pytest -q
 
 ## Deployment using free tiers
 
-- Create Neon PostgreSQL with pgvector enabled; copy its SQLAlchemy-compatible URL into `DATABASE_URL` (change driver to `postgresql+psycopg://`).
-- Create Upstash Redis; set `REDIS_URL`.
+- Create Neon PostgreSQL with pgvector enabled in or near Singapore. Use Neon’s direct connection string for startup advisory-lock compatibility; change its driver prefix to `postgresql+psycopg://` and preserve the query parameters, including `sslmode=require`.
+- Create Upstash Redis in or near Singapore and use its TLS TCP connection string (`rediss://...`) for `REDIS_URL`. Do not use the Upstash REST URL/token; this app needs Redis protocol features including Streams and scripts.
 - Deploy gateway and platform as separate Render web services from the same public repo and Dockerfile, with different start commands:
   - `uvicorn gateway.main:app --host 0.0.0.0 --port $PORT`
   - `uvicorn platform_service.main:app --host 0.0.0.0 --port $PORT`
 - The Render platform service starts trace and shadow consumers as background threads with `RUN_INLINE_WORKERS=true`; Compose runs both workers as separate services.
 - Deploy Streamlit Community Cloud with `ui/admin.py`, and set `PLATFORM_URL` and `ADMIN_TOKEN` secrets.
-- Set all provider keys as deployment secrets. Never commit `.env` or keys.
+- `render.yaml` pins the gateway, platform, and MCP services to Render Singapore. Set all provider keys and data-service URLs as deployment secrets. Never commit `.env` or keys. The blueprint defaults `ENABLE_EVAL_HOOKS=false`; enable it temporarily only when the public evaluation hooks are needed, then turn it off again.
 - Free Render web services sleep after inactivity and free plans may not provide durable background workers. Wake both services before a demo and keep the gateway warm during the judging window.
 
 ## Load test and engineering evidence

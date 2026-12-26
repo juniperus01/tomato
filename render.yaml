@@ -1,6 +1,7 @@
 services:
   - type: web
     name: tomato-gateway
+    region: singapore
     runtime: docker
     dockerCommand: uvicorn gateway.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
@@ -18,13 +19,14 @@ services:
       - key: GEMINI_API_KEY
         sync: false
       - key: GROQ_MODEL
-        value: llama-3.3-70b-versatile
+        value: openai/gpt-oss-120b
       - key: GEMINI_MODEL
-        value: gemini-2.0-flash
+        value: gemini-3.5-flash
       - key: ENABLE_EVAL_HOOKS
-        value: 'true'
+        value: 'false'
   - type: web
     name: tomato-platform
+    region: singapore
     runtime: docker
     dockerCommand: uvicorn platform_service.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
@@ -40,13 +42,14 @@ services:
       - key: ADMIN_TOKEN
         sync: false
       - key: ENABLE_EVAL_HOOKS
-        value: 'true'
+        value: 'false'
       - key: RUN_INLINE_WORKERS
         value: 'true'
       - key: GATEWAY_URL
         sync: false
   - type: web
     name: tomato-mcp
+    region: singapore
     runtime: docker
     dockerCommand: uvicorn mcp_server.server:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
