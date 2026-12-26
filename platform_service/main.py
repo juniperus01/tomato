@@ -1,11 +1,14 @@
 import secrets, math
 import threading
+import httpx
 from contextlib import asynccontextmanager
 from datetime import datetime
 from fastapi import FastAPI, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
-from sqlalchemy import select, func, case, update
-from shared.db import create_schema, get_db
+from sqlalchemy import select, func, case, update, text, create_engine
+from fastapi.responses import JSONResponse
+from shared.db import create_schema, get_db, engine as database_engine
+from shared.redis_client import r as redis_client
 from shared.models import (Team, APIKey, Trace, Prompt, PromptVersion,
                            Experiment, ExperimentFeedback, EvalDataset,
                            EvalCase, EvalRun, EvalResult, ShadowResult)
@@ -33,6 +36,79 @@ def admin(auth):
 
 @app.get('/health')
 def health(): return {'status':'ok','service':'platform'}
+
+def _probe_gateway():
+    response=httpx.get(f"{settings.gateway_url.rstrip('/')}/health",
+                       timeout=httpx.Timeout(3.0,connect=2.0))
+    result={'http_status':response.status_code}
+    if response.is_success:
+        result['status']='ok'
+    else:
+        result.update(status='error',error='Gateway returned a non-success response')
+    return result
+
+def _probe_postgres():
+    # Use the application's SQLAlchemy URL, with short connection and statement limits.
+    connect_args={}
+    if database_engine.dialect.name=='postgresql':
+        connect_args={'connect_timeout':2,'options':'-c statement_timeout=3000'}
+    probe_engine=create_engine(database_engine.url,pool_pre_ping=True,connect_args=connect_args)
+    try:
+        with probe_engine.connect() as connection:
+            connection.execute(text('SELECT 1')).scalar_one()
+    finally:
+        probe_engine.dispose()
+    return {'status':'ok'}
+
+def _probe_redis():
+    # Clone the existing configured pool so the probe adds finite socket timeouts
+    # without changing the gateway's shared Redis client behavior.
+    configured_pool=redis_client.connection_pool
+    connection_args=dict(configured_pool.connection_kwargs)
+    connection_args.update(socket_connect_timeout=2,socket_timeout=2)
+    probe_pool=type(configured_pool)(**connection_args)
+    probe_client=type(redis_client)(connection_pool=probe_pool)
+    try:
+        probe_client.ping()
+    finally:
+        probe_client.close()
+    return {'status':'ok'}
+
+def _safe_probe(name,probe):
+    try:
+        return probe()
+    except httpx.TimeoutException:
+        messages={
+            'gateway':'Gateway request timed out',
+            'postgres':'PostgreSQL check timed out',
+            'redis':'Redis PING timed out',
+        }
+        return {'status':'error','error':messages[name]}
+    except httpx.HTTPError:
+        messages={
+            'gateway':'Gateway connection failed',
+            'postgres':'PostgreSQL connection failed',
+            'redis':'Redis PING failed',
+        }
+        return {'status':'error','error':messages[name]}
+    except Exception:
+        messages={
+            'gateway':'Gateway connection failed',
+            'postgres':'PostgreSQL connection failed',
+            'redis':'Redis PING failed',
+        }
+        return {'status':'error','error':messages[name]}
+
+@app.get('/api/diagnostics/connectivity')
+def connectivity_diagnostic(authorization:str|None=Header(default=None)):
+    admin(authorization)
+    results={
+        'gateway':_safe_probe('gateway',_probe_gateway),
+        'postgres':_safe_probe('postgres',_probe_postgres),
+        'redis':_safe_probe('redis',_probe_redis),
+    }
+    status_code=200 if all(result.get('status')=='ok' for result in results.values()) else 503
+    return JSONResponse(content=results,status_code=status_code)
 
 @app.post('/api/eval/team')
 def create_eval_team(payload:dict, db:Session=Depends(get_db)):
