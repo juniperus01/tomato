@@ -54,6 +54,28 @@ if teams_response.ok:
  else: st.info('No teams yet.')
 else: st.error(teams_response.text)
 
+st.divider(); st.subheader('Refund approvals')
+st.caption('Refunds above ₹2,000 pause in the customer chat until an authorized reviewer approves or rejects them.')
+approval_response=requests.get(base+'/api/refund-approvals',headers=headers,params={'status':'pending'},timeout=10)
+if approval_response.ok:
+ approvals=approval_response.json()
+ if not approvals:
+  st.info('No refund requests are waiting for review.')
+ else:
+  st.dataframe(approvals,use_container_width=True)
+  selected_approval=st.selectbox('Pending request',approvals,format_func=lambda a:f"#{a['id']} · Order {a['order_id']} · ₹{a['amount_inr']:.2f}",key='refund_approval')
+  with st.form(f"refund-decision-{selected_approval['id']}"):
+   decision=st.selectbox('Decision',['approve','reject'])
+   decision_reason=st.text_area('Reviewer note')
+   decide=st.form_submit_button('Submit decision')
+  if decide:
+   result=requests.post(f"{base}/api/refund-approvals/{selected_approval['id']}/decision",headers=headers,json={'decision':decision,'reason':decision_reason},timeout=10)
+   if result.ok:
+    st.success(f"Request {result.json()['status']}. The waiting chat will receive the decision.")
+    st.rerun()
+   else: st.error(result.text)
+else: st.error(approval_response.text)
+
 st.subheader('Prompt registry')
 with st.form('prompt'):
  pname=st.text_input('Prompt name'); template=st.text_area('Template (Python format variables)'); create=st.form_submit_button('Create new immutable version')

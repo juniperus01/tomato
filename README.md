@@ -40,7 +40,7 @@ Tomato teams / refund agent
 - Prompt registry with immutable versions and production promotion without redeployment.
 - Redis Stream trace events and idempotent trace worker; dashboard p50/p95, error rate, spend, and cache metrics.
 - Persisted evaluation datasets/runs/results, sticky weighted A/B experiments, feedback, and sampled tool-free shadow comparisons.
-- Refund agent with `get_order`, `check_refund_policy`, `issue_refund`, `escalate`; policy is enforced in code and refund issuance is idempotent.
+- Refund agent with `get_order`, `check_refund_policy`, `issue_refund`, `escalate`; policy is enforced in code and refund issuance is idempotent. Eligible refunds above ₹2,000 create a durable approval request and the customer chat waits for an authorized reviewer. Review requests in the admin UI under **Refund approvals**. The chat wait limit defaults to 600 seconds (`REFUND_APPROVAL_WAIT_SECONDS`); if it expires, the request remains pending and can still be decided from the UI. Refunds of exactly ₹2,000 or less do not require approval.
 - Streamlit team/key/budget/policy, prompt promotion, and experiment admin UI.
 - Authenticated HTTP MCP analytics tools for top team spend, error rate,
   and cache hit rate.

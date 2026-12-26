@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     breaker_failures: int = 3
     breaker_cooldown_seconds: int = 30
     run_inline_workers: bool = False
+    refund_approval_wait_seconds: int = 600
+    refund_approval_poll_seconds: int = 2
 
 settings = Settings()
 

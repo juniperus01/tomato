@@ -4,11 +4,12 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from fastapi import FastAPI, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
-from sqlalchemy import select, func, case
+from sqlalchemy import select, func, case, update
 from shared.db import create_schema, get_db
 from shared.models import (Team, APIKey, Trace, Prompt, PromptVersion,
                            Experiment, ExperimentFeedback, EvalDataset,
                            EvalCase, EvalRun, EvalResult, ShadowResult)
+from shared.models import RefundApproval
 from shared.security import issue_key, hash_key
 from shared.config import settings
 from shared.config import validate_production_config
@@ -258,3 +259,29 @@ def experiment_report(experiment_id:int,authorization:str|None=Header(default=No
         schema_pass=sum(r.route.endswith('|sp') for r in schema_rows)
         report[variant]={'requests':n,'errors':sum(r.error for r in rows),'mean_latency_ms':sum(r.latency_ms for r in rows)/n if n else 0,'cost_inr':sum(r.cost_inr for r in rows),'schema_pass_rate':schema_pass/len(schema_rows) if schema_rows else None,'feedback_count':len(scores),'mean_feedback':sum(scores)/len(scores) if scores else None}
     return {'id':exp.id,'name':exp.name,'kind':'ab','variants':report}
+
+
+@app.get('/api/refund-approvals')
+def list_refund_approvals(status:str='pending',authorization:str|None=Header(default=None),db:Session=Depends(get_db)):
+    admin(authorization)
+    if status not in ('pending','approved','rejected','all'):
+        raise HTTPException(400,'status must be pending, approved, rejected, or all')
+    query=select(RefundApproval).order_by(RefundApproval.created_at.desc())
+    if status!='all': query=query.where(RefundApproval.status==status)
+    return [{'id':a.id,'order_id':a.order_id,'amount_inr':a.amount_inr,'status':a.status,'request_reason':a.request_reason,'decision_reason':a.decision_reason,'reviewer':a.reviewer,'created_at':a.created_at.isoformat(),'reviewed_at':a.reviewed_at.isoformat() if a.reviewed_at else None} for a in db.scalars(query).all()]
+
+
+@app.post('/api/refund-approvals/{approval_id}/decision')
+def decide_refund_approval(approval_id:int,payload:dict,authorization:str|None=Header(default=None),db:Session=Depends(get_db)):
+    admin(authorization); approval=db.get(RefundApproval,approval_id)
+    if not approval: raise HTTPException(404,'Refund approval not found')
+    decision=payload.get('decision')
+    if decision not in ('approve','reject'): raise HTTPException(400,'decision must be approve or reject')
+    status='approved' if decision=='approve' else 'rejected'
+    result=db.execute(update(RefundApproval).where(
+        RefundApproval.id==approval_id,RefundApproval.status=='pending'
+    ).values(status=status,decision_reason=str(payload.get('reason',''))[:2000],
+             reviewer=str(payload.get('reviewer','admin'))[:120],reviewed_at=datetime.utcnow()))
+    if result.rowcount!=1: raise HTTPException(409,'Approval has already been decided')
+    db.commit()
+    return {'approval_id':approval.id,'order_id':approval.order_id,'status':status}
