@@ -7,7 +7,8 @@ import platform_service.main as platform_main
 
 def test_redis_probe_closes_temporary_client_and_pool_when_ping_fails(monkeypatch):
     class FakePool:
-        def __init__(self,**connection_kwargs):
+        def __init__(self,connection_class=None,**connection_kwargs):
+            self.connection_class=connection_class
             self.connection_kwargs=connection_kwargs
             self.disconnect_calls=0
         def disconnect(self):
@@ -24,7 +25,8 @@ def test_redis_probe_closes_temporary_client_and_pool_when_ping_fails(monkeypatc
         def close(self):
             self.close_calls+=1
 
-    shared_pool=FakePool(socket_timeout=9)
+    tls_connection_class=type('TLSConnection',(),{})
+    shared_pool=FakePool(connection_class=tls_connection_class,socket_timeout=9)
     shared_client=FakeClient(shared_pool)
     FakeClient.instances.clear()
     monkeypatch.setattr(platform_main,'redis_client',shared_client)
@@ -37,6 +39,7 @@ def test_redis_probe_closes_temporary_client_and_pool_when_ping_fails(monkeypatc
     assert probe_client.connection_pool.disconnect_calls==1
     assert probe_client.connection_pool is not shared_pool
     assert probe_client.connection_pool.connection_kwargs['socket_timeout']==2
+    assert probe_client.connection_pool.connection_class is tls_connection_class
     assert shared_pool.disconnect_calls==0
     assert shared_pool.connection_kwargs['socket_timeout']==9
     assert shared_client.close_calls==0

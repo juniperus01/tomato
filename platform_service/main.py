@@ -66,7 +66,10 @@ def _probe_redis():
     configured_pool=redis_client.connection_pool
     connection_args=dict(configured_pool.connection_kwargs)
     connection_args.update(socket_connect_timeout=2,socket_timeout=2)
-    probe_pool=type(configured_pool)(**connection_args)
+    probe_pool=type(configured_pool)(
+        connection_class=configured_pool.connection_class,
+        **connection_args,
+    )
     probe_client=type(redis_client)(connection_pool=probe_pool)
     try:
         probe_client.ping()
