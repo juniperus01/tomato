@@ -1,6 +1,8 @@
+
 services:
   - type: web
     name: tomato-gateway
+    plan: free
     region: singapore
     runtime: docker
     dockerCommand: uvicorn gateway.main:app --host 0.0.0.0 --port $PORT
@@ -24,8 +26,10 @@ services:
         value: gemini-3.5-flash
       - key: ENABLE_EVAL_HOOKS
         value: 'false'
+
   - type: web
     name: tomato-platform
+    plan: free
     region: singapore
     runtime: docker
     dockerCommand: uvicorn platform_service.main:app --host 0.0.0.0 --port $PORT
@@ -47,8 +51,10 @@ services:
         value: 'true'
       - key: GATEWAY_URL
         sync: false
+
   - type: web
     name: tomato-mcp
+    plan: free
     region: singapore
     runtime: docker
     dockerCommand: uvicorn mcp_server.server:app --host 0.0.0.0 --port $PORT
