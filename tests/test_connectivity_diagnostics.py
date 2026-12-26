@@ -1,7 +1,45 @@
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 import platform_service.main as platform_main
+
+
+def test_redis_probe_closes_temporary_client_and_pool_when_ping_fails(monkeypatch):
+    class FakePool:
+        def __init__(self,**connection_kwargs):
+            self.connection_kwargs=connection_kwargs
+            self.disconnect_calls=0
+        def disconnect(self):
+            self.disconnect_calls+=1
+
+    class FakeClient:
+        instances=[]
+        def __init__(self,connection_pool):
+            self.connection_pool=connection_pool
+            self.close_calls=0
+            self.instances.append(self)
+        def ping(self):
+            raise RuntimeError('simulated PING failure')
+        def close(self):
+            self.close_calls+=1
+
+    shared_pool=FakePool(socket_timeout=9)
+    shared_client=FakeClient(shared_pool)
+    FakeClient.instances.clear()
+    monkeypatch.setattr(platform_main,'redis_client',shared_client)
+
+    with pytest.raises(RuntimeError,match='simulated PING failure'):
+        platform_main._probe_redis()
+
+    probe_client=FakeClient.instances[-1]
+    assert probe_client.close_calls==1
+    assert probe_client.connection_pool.disconnect_calls==1
+    assert probe_client.connection_pool is not shared_pool
+    assert probe_client.connection_pool.connection_kwargs['socket_timeout']==2
+    assert shared_pool.disconnect_calls==0
+    assert shared_pool.connection_kwargs['socket_timeout']==9
+    assert shared_client.close_calls==0
 
 
 def _client(monkeypatch):

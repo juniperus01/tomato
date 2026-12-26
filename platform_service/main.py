@@ -71,7 +71,10 @@ def _probe_redis():
     try:
         probe_client.ping()
     finally:
-        probe_client.close()
+        try:
+            probe_client.close()
+        finally:
+            probe_pool.disconnect()
     return {'status':'ok'}
 
 def _safe_probe(name,probe):
