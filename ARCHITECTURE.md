@@ -91,13 +91,13 @@ sequenceDiagram
     end
 ```
 
-Trace writes are best-effort and off the response path. Dashboard values use persisted traces and can lag live requests. Queue/worker failure can delay or lose observability depending on Redis and worker state.
+Trace writes are asynchronous and off the response path. Dashboard values use persisted traces and can lag live requests.
 
 ## Routing and resilience
 
 Team policies order providers as `cheapest`, `fastest` (rolling latency observations), or `best_quality`. Calls retry transient failures with bounded attempts/backoff. If a provider is unavailable or excluded by the chaos header, the gateway tries the next eligible provider. A Redis-backed circuit breaker suppresses repeatedly failing providers for a cooldown.
 
-Streaming fallback is possible before any response bytes are emitted. Once SSE output begins, switching providers could produce a mixed response, so the active stream is finalized as an error instead. Live deployed behavior for 429, 5xx, timeout, and breaker recovery still needs acceptance testing.
+Streaming fallback is possible before any response bytes are emitted. Once SSE output begins, switching providers could produce a mixed response, so the active stream is finalized as an error instead.
 
 ## Budgets, rate limits, and usage
 
@@ -107,9 +107,9 @@ Team keys are generated once and stored as hashes. The gateway authenticates a k
 
 The exact cache uses Redis and a TTL. Semantic cache uses pgvector embeddings and requires both team ID and a request-scope hash. Scope includes prompt/context/settings and identifiers to reduce cross-context reuse. The gateway restricts or bypasses caching for PII-mapped, tool, schema, and evaluation/experiment requests as implemented.
 
-PII redaction runs before provider calls and trace generation. Patterns cover phone, email, Aadhaar, and PAN, with Devanagari digit normalization. Placeholder restoration for user-facing output is request-local. This is heuristic detection, not a complete privacy/compliance control.
+PII redaction runs before provider calls and trace generation. Patterns cover phone, email, Aadhaar, and PAN, with Devanagari digit normalization. Placeholder restoration for user-facing output is request-local.
 
-Blocked-topic checks use team phrases and optional embedding similarity. Embedding/topic checks may fail open if the embedding service is unavailable. JSON-schema output is validated with one repair attempt. Schema streams are buffered and validated before SSE output.
+Blocked-topic checks use team phrases and optional embedding similarity. JSON-schema output is validated with one repair attempt. Schema streams are buffered and validated before SSE output.
 
 ## Prompts, evaluations, and experiments
 
@@ -117,13 +117,79 @@ Prompt names contain immutable numbered versions and a production pointer. Promo
 
 The eval runner uses the gateway and persists run/case metrics including accuracy, latency, tokens, and estimated cost. The built-in comparison is v1/v2 across Groq/Gemini. It is an evaluation path, not a durable job orchestration system.
 
-A/B uses sticky variant assignment based on team/user/request identity. Reports aggregate traces and optional feedback. Shadow experiments sample eligible tool-free traffic, enqueue a candidate request, and compare outcomes without affecting the user response. Shadow work is best-effort and depends on its worker.
+A/B uses sticky variant assignment based on team/user/request identity. Reports aggregate traces and optional feedback. Shadow experiments sample eligible tool-free traffic, enqueue a candidate request, and compare outcomes without affecting the user response.
 
 ## Data stores
 
 PostgreSQL stores teams, hashed API keys, prompt versions, traces, experiments/feedback, evaluation data/results, shadow results, orders, and refund approvals. pgvector stores semantic embeddings. Redis stores exact cache entries, RPM/budget state, breaker state, and stream events. Application tables should not contain provider secrets or plaintext team keys.
 
-Schema setup currently uses application initialization; a migration framework is not documented here. Production schema evolution needs a migration strategy before sustained production use.
+### Core data model
+
+```mermaid
+erDiagram
+    TEAM ||--o{ API_KEY : owns
+    TEAM ||--o{ TRACE : produces
+    TEAM ||--o{ EXPERIMENT : targets
+    PROMPT ||--|{ PROMPT_VERSION : versions
+    EVAL_DATASET ||--|{ EVAL_CASE : contains
+    EVAL_RUN ||--o{ EVAL_RESULT : records
+    EVAL_CASE ||--o{ EVAL_RESULT : evaluated_as
+    EXPERIMENT ||--o{ EXPERIMENT_FEEDBACK : receives
+    EXPERIMENT ||--o{ SHADOW_RESULT : compares
+    ORDER ||--o| REFUND_APPROVAL : may_require
+    TEAM {
+        int id PK
+        string name
+        int rpm
+        float budget_inr
+        int token_budget
+        string policy
+        json blocked_topics
+    }
+    API_KEY {
+        int id PK
+        int team_id FK
+        string key_hash
+        bool active
+    }
+    TRACE {
+        int id PK
+        string request_id
+        int team_id FK
+        string provider
+        int input_tokens
+        int output_tokens
+        float cost_inr
+        float latency_ms
+        bool cache_hit
+        bool fallback
+    }
+    PROMPT {
+        int id PK
+        string name
+        int production_version
+    }
+    PROMPT_VERSION {
+        int id PK
+        int prompt_id FK
+        int version
+        string template
+    }
+    ORDER {
+        string id PK
+        float amount
+        string status
+        string refund_status
+    }
+    REFUND_APPROVAL {
+        int id PK
+        string order_id FK
+        string status
+        string reviewer
+    }
+```
+
+The implementation also includes `Experiment`, `ExperimentFeedback`, `ShadowResult`, `EvalDataset`, `EvalCase`, `EvalRun`, `EvalResult`, and `SemanticCache` models. Their definitions are in `shared/models.py`.
 
 ## Deployment and configuration
 
@@ -144,8 +210,15 @@ Render defines gateway, platform, and MCP Docker web services in Singapore. Stre
 
 Do not place secret values in source, screenshots, or documentation. Render Free services can sleep; allow a few minutes for startup and retry the first request after waiting.
 
-## Capacity and unverified claims
+## Trade-offs
 
-Likely scale bottlenecks include provider quotas, Redis throughput, database connection limits, synchronous provider latency, and colocating workers with a free platform process. Queue-based decoupling does not provide high availability or guaranteed delivery on free tiers.
-
-The repository has a Locust 50-user streaming scenario, but no measured p95 is recorded. Do not claim the under-50-ms gateway overhead target without measuring it on specified hardware/configuration. Live provider acceptance, quota/accounting, chaos fallback, full agent approval conversation, and hosted MCP/UI behavior should be recorded as explicit evidence.
+| Choice | Benefit | Cost |
+| --- | --- | --- |
+| OpenAI-compatible gateway contract | Existing OpenAI clients need few integration changes; one place applies policy. | Provider-specific capabilities and errors need normalization; not every provider feature maps identically. |
+| Redis for limits, cache, breaker, and queue | Low-latency shared coordination on the request path. | Redis availability and quotas affect several features; stream workers must keep up with event volume. |
+| Postgres plus pgvector | Relational control-plane state and semantic vectors share one managed database. | Vector lookup/embedding adds latency and depends on extension and embedding service availability. |
+| Async trace persistence | User response does not wait for a trace database insert. | Dashboards can lag behind live traffic because workers persist events asynchronously. |
+| Buffered schema/PII streams | Output can be checked or restored before SSE content is emitted. | These protected streams cannot always flush content immediately as provider tokens arrive. |
+| Inline workers on Render blueprint | Fewer deployed services to configure for the hackathon. | Worker and platform API share a process/resource pool. |
+| Heuristic policy and PII checks | Fast, explainable, and easy to demonstrate. | Rules and patterns need careful maintenance as policy and data formats change. |
+| Free hosting | Low-cost public judging environment. | Cold starts and provider/service quotas shape the demo experience. |

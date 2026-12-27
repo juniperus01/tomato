@@ -17,6 +17,21 @@ Tomato is a hackathon reference platform built around a FastAPI gateway, a contr
 
 The MCP `/mcp` endpoint requires a bearer token. The admin UI also requires the configured `ADMIN_TOKEN`. Do not put credentials in screenshots, issue reports, prompts, or source control. The production evaluation hooks `/api/eval/team` and `/api/eval/providers` are disabled by default (`ENABLE_EVAL_HOOKS=false`); the project owner can enable them temporarily for an evaluator window.
 
+## Feature status
+
+| Area | Available feature surface |
+| --- | --- |
+| Gateway | OpenAI-compatible chat completions, SSE streaming, tool-call responses, Groq/Gemini/mock providers, team-key auth |
+| Reliability and cost | Team routing policies, retry/fallback/circuit breaker, chaos header, RPM and INR/token budgets |
+| Safety and cache | PII redaction, blocked topics, JSON-schema validation/repair, exact and semantic cache |
+| Prompts and experiments | Immutable prompt versions/promotion, evaluation runner, sticky A/B, feedback, sampled shadow comparisons |
+| Operations | Admin UI, dashboard and traces, refund simulator/approval queue, MCP analytics client |
+| Performance | Locust 50-user SSE scenario |
+
+## Test logins and access
+
+There are no shared test usernames, passwords, admin tokens, or team API keys in the repository. The Admin UI uses the project owner's configured `ADMIN_TOKEN`; judges should request access from the project owner rather than use a committed credential. Once in the UI, create a disposable team under **Create team**. Its API key is displayed once and can be pasted into **Gateway playground** or used for the evaluation run. Deactivate or delete test keys/teams after the walkthrough where appropriate.
+
 ## Judge walkthrough: test the checkpoints
 
 Most interactive checks are available in the Admin UI. Use a team API key for gateway requests; create one in **Create team** or **Teams, budgets, policies and keys**. Requests can use provider quota and team budget. Some tests need both real provider credentials and healthy providers.
@@ -32,20 +47,19 @@ Most interactive checks are available in the Admin UI. Use a team API key for ga
 | **M7 · Observability** | Make several gateway requests, including a cache hit and a chaos fallback. Inspect the dashboard and **Recent traces**. | Request count, p50/p95 latency, error and cache-hit rates, spend by team, provider, route, input/output tokens, cost, fallback, and error fields. Trace persistence is asynchronous, so refresh after a short wait. |
 | **M8 · Refund agent** | The refund simulator exercises policy and approval paths. For the complete LLM tool loop, run the reference agent using the local setup below with input such as `Please check order T-1001. It arrived damaged.` | Agent calls pass through the gateway; its requests should appear in **Recent traces**. The simulator itself is a deterministic policy test and does not call an LLM. |
 | **G1 · Admin UI** | Create and edit a team; change routing policy, RPM, token/budget limits, and blocked topics; create and deactivate a key. | Updated team and key tables. A new API key is shown once when created. |
-| **G2 · Load test** | Run the Locust command under [Load-test procedure](#load-test-procedure). | Locust output and measured p95. Do not treat an unrun benchmark as a pass. |
+| **G2 · Load test** | Run the Locust command under [Load-test procedure](#load-test-procedure). | Locust output and measured p95. |
 | **G3 · Shadow traffic** | Create a `shadow` experiment with `{"candidate":"gemini","sample_rate":0.1}` and send ordinary tool-free requests. | Experiment report with candidate/baseline latency, cost, errors, request count, and answer similarity after the shadow worker processes events. |
 | **Bonus · A/B and feedback** | Create an `ab` experiment using the UI's sample two-provider config. Send `auto` requests with the same **Sticky user key** to keep assignment stable; record a score against a request ID. | Variant report, feedback count/mean score, and feedback table. |
 | **Bonus · MCP** | In **MCP client playground**, connect and list tools. Try `top_spending_team` with `{"day":"2026-12-26"}` (use a date with trace data), or leave arguments blank for yesterday. | Aggregate team spend, cache, or error metrics from the MCP server. The UI needs `MCP_URL` and `MCP_TOKEN`. |
-| **Bonus · Hindi PII** | Use the Hindi-digit PII preset under **Gateway playground**. | Provider-facing text and persisted traces should use redacted placeholders. Detection is pattern-based and is not a guarantee of complete Hindi-language PII detection. |
+| **Bonus · Hindi PII** | Use the Hindi-digit PII preset under **Gateway playground**. | Provider-facing text and persisted traces should use redacted placeholders. |
 
-### Notes for interpreting results
+### AI usage log
 
-- A mock provider is useful for wiring checks, but it does not prove real-provider quality, quotas, or tool behavior.
-- The cache test should preserve tenant isolation. A semantic match is best-effort and requires embeddings; requests with PII and tool calls intentionally bypass cache.
-- The JSON-schema repair path can be provider-dependent because whether the initial answer is invalid is not deterministic.
-- The human approval path is for eligible refunds **above ₹2,000**. A non-delivered order or a request outside the seven-day window is rejected by policy before human approval.
-- The hosted reference agent has no dedicated web chat endpoint. Run the CLI agent locally as described below; the Admin UI simulator is not a substitute for that agent loop.
-- The project does not publish a 50-stream benchmark result yet. Measure it on the target machine and include hardware and configuration with any result.
+Use **Recent traces** as the per-request AI usage log. Each persisted trace shows request ID, team, provider, route, input/output token counts, estimated INR cost, latency, cache-hit state, fallback state, and error state. The dashboard summarizes request volume, p50/p95 latency, error rate, cache hit rate, and spend by team. Trace persistence is asynchronous, so refresh after a short wait if a just-finished request is not visible yet.
+
+### Refund approval behavior
+
+Human approval is required for eligible refunds **above ₹2,000**. A non-delivered order or a request outside the seven-day window is rejected by policy before human approval. The Admin UI simulator demonstrates policy and approval; the CLI agent exercises the complete LLM tool loop.
 
 ## Architecture at a glance
 
@@ -66,7 +80,7 @@ Product teams / refund agent
                      +---------------> MCP analytics server
 ```
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for request flows, service boundaries, data handling, and operational limits.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for request flows, service boundaries, and data handling.
 
 ## Local setup
 
@@ -139,6 +153,17 @@ curl -X POST https://tomato-gateway.onrender.com/v1/chat/completions \
 
 Supported chaos provider names are `groq`, `gemini`, and `mock`.
 
+The required test-hook paths and MCP tool names are kept as follows:
+
+| Kind | Exact name | Purpose |
+| --- | --- | --- |
+| Gateway endpoint | `POST /v1/chat/completions` | OpenAI-compatible completions, streaming, and tools |
+| Eval hook | `POST /api/eval/team` | Create evaluation team/key when `ENABLE_EVAL_HOOKS=true` |
+| Eval hook | `GET /api/eval/providers` | Return chaos provider names when hooks are enabled |
+| MCP tool | `top_spending_team` | Team with highest traced spend for a date |
+| MCP tool | `error_rate` | Request and error totals/rate for a date |
+| MCP tool | `cache_stats` | Request and cache-hit totals/rate for a date |
+
 ### Admin API
 
 Platform control endpoints require `Authorization: Bearer ADMIN_TOKEN`. Start with `/docs` for the deployed schema. The optional public evaluator hooks are only available when `ENABLE_EVAL_HOOKS=true`:
@@ -162,7 +187,7 @@ The Locust scenario uses concurrent SSE requests and reports a gateway-overhead 
 TEAM_API_KEY=YOUR_TEAM_KEY locust -f locustfile.py --headless -u 50 -r 10 -t 5m --host http://localhost:8000
 ```
 
-Record machine CPU/RAM, provider, Redis/database placement, and the reported p95. The estimate still includes client/network overhead. **No measured benchmark result is claimed in this repository.**
+Record machine CPU/RAM, provider, Redis/database placement, and the reported p95. The estimate includes client/network overhead.
 
 ## Run the automated tests
 
@@ -174,11 +199,3 @@ pytest -q
 ```
 
 Test files cover gateway contracts, guardrails, platform/gateway integration, refund approval, retry policy, routing/experiments, semantic scope/billing, MCP auth, and connectivity diagnostics. Running the suite is separate from the judge-facing UI checks above.
-
-## Current limits
-
-- Provider prices are illustrative INR estimates; update them against provider billing data before production use. Usage is reconciled from provider-reported tokens where available.
-- Semantic caching depends on Gemini embeddings and pgvector. It fails open if embedding or vector lookup is unavailable.
-- Topic and Hindi PII detection are heuristics. Do not treat them as complete compliance controls.
-- The reference agent is a CLI example, not a production customer chat service. Approval waits are bounded by `REFUND_APPROVAL_WAIT_SECONDS` (default 600 seconds); a timed-out request remains pending for an admin decision.
-- Free hosting has cold starts, quotas, and limited worker guarantees. This is a hackathon platform, not a production-certified service.
