@@ -403,10 +403,12 @@ def decide_refund_approval(approval_id:int,payload:dict,authorization:str|None=H
     if not approval: raise HTTPException(404,'Refund approval not found')
     decision=payload.get('decision')
     if decision not in ('approve','reject'): raise HTTPException(400,'decision must be approve or reject')
+    decision_reason=str(payload.get('reason','')).strip()
+    if not decision_reason: raise HTTPException(400,'Reviewer reasoning is required')
     status='approved' if decision=='approve' else 'rejected'
     result=db.execute(update(RefundApproval).where(
         RefundApproval.id==approval_id,RefundApproval.status=='pending'
-    ).values(status=status,decision_reason=str(payload.get('reason',''))[:2000],
+    ).values(status=status,decision_reason=decision_reason[:2000],
              reviewer=str(payload.get('reviewer','admin'))[:120],reviewed_at=datetime.utcnow()))
     if result.rowcount!=1: raise HTTPException(409,'Approval has already been decided')
     db.commit()

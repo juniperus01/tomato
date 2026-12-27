@@ -183,29 +183,33 @@ if teams_response.ok:
  else: st.info('No teams yet.')
 else: st.error(teams_response.text)
 
-st.divider(); st.subheader('Refund approvals')
-st.caption('Refunds above ₹2,000 pause in the customer chat until an authorized reviewer approves or rejects them.')
-approval_response=requests.get(base+'/api/refund-approvals',headers=headers,params={'status':'pending'},timeout=10)
-if approval_response.ok:
- approvals=approval_response.json()
- if not approvals:
-  st.info('No refund requests are waiting for review.')
+st.divider(); st.subheader('Refund Requests Status')
+st.caption('Track refund requests that required human review, including the request reason and reviewer decision note.')
+refund_status_response=requests.get(base+'/api/refund-approvals',headers=headers,params={'status':'all'},timeout=10)
+if refund_status_response.ok:
+ refund_requests=refund_status_response.json()
+ if refund_requests:
+  status_labels={'pending':'Processing','approved':'Approved','rejected':'Rejected'}
+  status_rows=[]
+  for refund in refund_requests:
+   status=refund.get('status','pending')
+   status_rows.append({
+    'Order ID':refund.get('order_id'),
+    'Amount (INR)':refund.get('amount_inr'),
+    'Status':status_labels.get(status,status.title()),
+    'Request reason':refund.get('request_reason') or 'No request reason recorded.',
+    'Reviewer reasoning':refund.get('decision_reason') or ('Awaiting human review.' if status=='pending' else 'No reviewer note recorded.'),
+    'Reviewer':refund.get('reviewer') or ('—' if status=='pending' else 'Admin'),
+    'Created':refund.get('created_at'),
+    'Reviewed':refund.get('reviewed_at') or '—',
+   })
+  st.dataframe(status_rows,use_container_width=True,hide_index=True)
  else:
-  st.dataframe(approvals,use_container_width=True)
-  selected_approval=st.selectbox('Pending request',approvals,format_func=lambda a:f"#{a['id']} · Order {a['order_id']} · ₹{a['amount_inr']:.2f}",key='refund_approval')
-  with st.form(f"refund-decision-{selected_approval['id']}"):
-   decision=st.selectbox('Decision',['approve','reject'])
-   decision_reason=st.text_area('Reviewer note')
-   decide=st.form_submit_button('Submit decision')
-  if decide:
-   result=requests.post(f"{base}/api/refund-approvals/{selected_approval['id']}/decision",headers=headers,json={'decision':decision,'reason':decision_reason},timeout=10)
-   if result.ok:
-    st.success(f"Request {result.json()['status']}. The waiting chat will receive the decision.")
-    st.rerun()
-   else: st.error(result.text)
-else: st.error(approval_response.text)
+  st.info('No refund requests have been submitted yet.')
+else:
+ st.error(refund_status_response.text)
 
-st.subheader('Simulate refund request')
+st.divider(); st.subheader('Simulate Refund Request')
 st.caption('Admin-only mock scenario. This creates a mock order and applies refund policy; it does not issue a real payment or send provider traffic.')
 with st.form('refund-simulation'):
  simulation_order_id=st.text_input('Simulation order ID (must start with SIM-)')
@@ -227,6 +231,31 @@ if simulate_refund:
   st.rerun()
  else:
   st.error(result.text)
+
+st.divider(); st.subheader('Refund Approvals')
+st.caption('Refunds above ₹2,000 pause in the customer chat until an authorized reviewer approves or rejects them.')
+approval_response=requests.get(base+'/api/refund-approvals',headers=headers,params={'status':'pending'},timeout=10)
+if approval_response.ok:
+ approvals=approval_response.json()
+ if not approvals:
+  st.info('No refund requests are waiting for review.')
+ else:
+  st.dataframe(approvals,use_container_width=True)
+  selected_approval=st.selectbox('Pending request',approvals,format_func=lambda a:f"#{a['id']} · Order {a['order_id']} · ₹{a['amount_inr']:.2f}",key='refund_approval')
+  with st.form(f"refund-decision-{selected_approval['id']}"):
+   decision=st.selectbox('Decision',['approve','reject'])
+   decision_reason=st.text_area('Reviewer reasoning',help='Required. Explain why this refund is approved or rejected.')
+   decide=st.form_submit_button('Submit decision')
+  if decide:
+   if not decision_reason.strip():
+    st.error('Enter reviewer reasoning before submitting the decision.')
+   else:
+    result=requests.post(f"{base}/api/refund-approvals/{selected_approval['id']}/decision",headers=headers,json={'decision':decision,'reason':decision_reason.strip()},timeout=10)
+    if result.ok:
+     st.success(f"Request {result.json()['status']}. The waiting chat will receive the decision.")
+     st.rerun()
+    else: st.error(result.text)
+else: st.error(approval_response.text)
 
 st.divider()
 st.subheader('Prompt registry')
