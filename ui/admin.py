@@ -209,8 +209,7 @@ st.subheader('Simulate refund request')
 st.caption('Admin-only mock scenario. This creates a mock order and applies refund policy; it does not issue a real payment or send provider traffic.')
 with st.form('refund-simulation'):
  simulation_order_id=st.text_input('Simulation order ID (must start with SIM-)')
- simulation_submitter=st.text_input('Team or user submitting the request')
- simulation_customer=st.text_input('Customer name')
+ simulation_actor=st.text_input('Team or customer name',help='Used as both the submitter attribution and mock customer name.')
  simulation_amount=st.number_input('Refund amount (INR)',min_value=0.01,value=2500.0,step=100.0)
  simulation_status=st.selectbox('Order status',['delivered','missing'])
  simulation_days=st.number_input('Days since delivery',min_value=0,max_value=3650,value=2,step=1)
@@ -218,8 +217,8 @@ with st.form('refund-simulation'):
  simulate_refund=st.form_submit_button('Simulate refund request')
 if simulate_refund:
  result=requests.post(base+'/api/refund-approvals/simulate',headers=headers,json={
-  'order_id':simulation_order_id,'submitter':simulation_submitter,
-  'customer_name':simulation_customer,'amount_inr':simulation_amount,
+  'order_id':simulation_order_id,'submitter':simulation_actor,
+  'customer_name':simulation_actor,'amount_inr':simulation_amount,
   'order_status':simulation_status,'days_since_delivery':simulation_days,
   'reason':simulation_reason,
  },timeout=10)
