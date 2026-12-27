@@ -10,7 +10,7 @@ Tomato is a hackathon reference platform built around a FastAPI gateway, a contr
 
 | Service | URL | What to try |
 | --- | --- | --- |
-| Admin UI (Streamlit Community Cloud) | **Use the Streamlit app URL supplied by the project owner.** The URL is not stored in this repository. | Admin dashboard, gateway playground, team/key controls, refunds, prompts, experiments, evals, and MCP client playground |
+| Admin UI (Streamlit Community Cloud) | [https://tomato-ai-platform.streamlit.app/](https://tomato-ai-platform.streamlit.app/) | Admin dashboard, gateway playground, team/key controls, refunds, prompts, experiments, evals, and MCP client playground |
 | Gateway | [https://tomato-gateway.onrender.com](https://tomato-gateway.onrender.com) | [`/health`](https://tomato-gateway.onrender.com/health), [`/docs`](https://tomato-gateway.onrender.com/docs), `POST /v1/chat/completions` |
 | Platform API | [https://tomato-platform.onrender.com](https://tomato-platform.onrender.com) | [`/health`](https://tomato-platform.onrender.com/health), [`/docs`](https://tomato-platform.onrender.com/docs) |
 | MCP analytics | [https://tomato-mcp.onrender.com](https://tomato-mcp.onrender.com) | [`/health`](https://tomato-mcp.onrender.com/health), Streamable HTTP endpoint at `/mcp` |
@@ -182,4 +182,3 @@ Test files cover gateway contracts, guardrails, platform/gateway integration, re
 - Topic and Hindi PII detection are heuristics. Do not treat them as complete compliance controls.
 - The reference agent is a CLI example, not a production customer chat service. Approval waits are bounded by `REFUND_APPROVAL_WAIT_SECONDS` (default 600 seconds); a timed-out request remains pending for an admin decision.
 - Free hosting has cold starts, quotas, and limited worker guarantees. This is a hackathon platform, not a production-certified service.
-- The hosted Admin UI URL is intentionally not guessed; use the exact Streamlit Community Cloud link shared by the project owner.

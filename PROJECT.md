@@ -14,7 +14,7 @@ Tomato gives internal product teams a common OpenAI-compatible LLM gateway inste
 | --- | --- | --- | --- |
 | Gateway/data plane | `gateway/main.py` | `localhost:8000` | `tomato-gateway.onrender.com` |
 | Platform/control plane | `platform_service/main.py` | `localhost:8001` | `tomato-platform.onrender.com` |
-| Admin UI | `ui/admin.py` | `localhost:8501` | Streamlit Community Cloud URL is managed outside this repository |
+| Admin UI | `ui/admin.py` | `localhost:8501` | `https://tomato-ai-platform.streamlit.app/` |
 | MCP analytics | `mcp_server/server.py` | `localhost:8002/mcp` | `tomato-mcp.onrender.com/mcp` |
 | Trace worker | `workers/trace_worker.py` | Compose service | Runs inline in the Render platform process when enabled |
 | Shadow worker | `workers/shadow_worker.py` | Compose service | Runs inline in the Render platform process when enabled |
