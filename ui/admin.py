@@ -2,7 +2,7 @@ import asyncio, streamlit as st, requests, os, json
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 st.set_page_config(page_title='Tomato AI Platform',layout='wide')
-st.title('🍅 Tomato AI Platform')
+st.title('Tomato AI Platform')
 if st.session_state.pop('team_settings_flash', False):
  st.success('Team settings saved.')
 key_action_flash=st.session_state.pop('key_action_flash', None)
