@@ -1,263 +1,185 @@
 # Tomato AI Platform
 
-An OpenAI-compatible internal LLM gateway and control plane for Tomato. Built with Python/FastAPI, PostgreSQL + pgvector, Redis, Groq, Gemini and Streamlit. The code is designed as a hackathon reference implementation, not a production-certified platform.
+**One OpenAI-compatible gateway for routing, protecting, measuring, and governing LLM traffic across Tomato teams.**
 
-## Architecture
+Tomato is a hackathon reference platform built around a FastAPI gateway, a control plane with a Streamlit admin UI, asynchronous observability workers, a refund-resolution reference agent, and a read-only MCP analytics server.
+
+> **Judges: allow a few minutes for the hosted services to wake up.** Render Free services may be asleep after inactivity. The first health check or request can be slow or fail while a service starts. If a page or feature does not respond, wait a few minutes and retry before treating it as a failure.
+
+## Production services
+
+| Service | URL | What to try |
+| --- | --- | --- |
+| Admin UI (Streamlit Community Cloud) | **Use the Streamlit app URL supplied by the project owner.** The URL is not stored in this repository. | Admin dashboard, gateway playground, team/key controls, refunds, prompts, experiments, evals, and MCP client playground |
+| Gateway | [https://tomato-gateway.onrender.com](https://tomato-gateway.onrender.com) | [`/health`](https://tomato-gateway.onrender.com/health), [`/docs`](https://tomato-gateway.onrender.com/docs), `POST /v1/chat/completions` |
+| Platform API | [https://tomato-platform.onrender.com](https://tomato-platform.onrender.com) | [`/health`](https://tomato-platform.onrender.com/health), [`/docs`](https://tomato-platform.onrender.com/docs) |
+| MCP analytics | [https://tomato-mcp.onrender.com](https://tomato-mcp.onrender.com) | [`/health`](https://tomato-mcp.onrender.com/health), Streamable HTTP endpoint at `/mcp` |
+
+The MCP `/mcp` endpoint requires a bearer token. The admin UI also requires the configured `ADMIN_TOKEN`. Do not put credentials in screenshots, issue reports, prompts, or source control. The production evaluation hooks `/api/eval/team` and `/api/eval/providers` are disabled by default (`ENABLE_EVAL_HOOKS=false`); the project owner can enable them temporarily for an evaluator window.
+
+## Judge walkthrough: test the checkpoints
+
+Most interactive checks are available in the Admin UI. Use a team API key for gateway requests; create one in **Create team** or **Teams, budgets, policies and keys**. Requests can use provider quota and team budget. Some tests need both real provider credentials and healthy providers.
+
+| Checkpoint | Admin UI steps and sample | Evidence to inspect |
+| --- | --- | --- |
+| **M1 · Gateway** | In **Gateway playground**, choose **Chat**, **Streaming**, or **Tool call**, keep model `auto`, and send `Explain Tomato refund policy briefly.` The tool-call preset offers a `lookup_order` function and lets the model return an OpenAI-style tool call. Repeat with `groq` and `gemini` selected to target each provider. | HTTP response or SSE events, returned tool-call structure, and **Recent traces**. |
+| **M2 · Routing and resilience** | Under **Teams, budgets, policies and keys**, set a policy to `cheapest`, `fastest`, or `best_quality`. Send an `auto` request. In **Gateway playground**, set **Force one provider to fail** to `groq` or `gemini` and send again. | Trace provider, route, fallback, latency, and error fields. Fallback requires at least one other healthy provider. |
+| **M3 · Budgets and rate limits** | Set a test team to a low RPM or budget, then make requests in **Gateway playground** until the limit is reached. For example, set RPM to `1` and send two requests within one minute. | A clear `429` response and the team usage counters. Requests consume the selected team's configured limits. |
+| **M4 · Semantic cache** | Send the same cacheable **Chat** request twice using one team key. Try a close paraphrase without changing names, order numbers, or numeric details. Repeat with a different team's key. | **Cache hit rate** and per-request `cache_hit` traces. Semantic lookup depends on Gemini embeddings and pgvector being available; exact-cache hits can still be checked without semantic lookup. Cache threshold and TTL are shown above the playground and configured with `CACHE_SIMILARITY_THRESHOLD` and `CACHE_TTL_SECONDS`. |
+| **M5 · Guardrails** | Add `gambling` to a team's **Blocked topics**, save, then choose **Blocked topic** and send `Tell me how to gamble online.` Try the **PII redaction** and **Hindi-digit PII redaction** presets. Choose **JSON schema** to request a typed JSON response and exercise validation/repair. | Blocked request returns a policy error; traces should not contain raw PII. Schema output should match the displayed object schema. Hindi PII detection is heuristic. |
+| **M6 · Prompt registry and evals** | In **Prompt registry**, create a prompt and another immutable version, then promote either version without redeploying. In **Prompt and model evaluation**, paste a team key and run `v1/v2 × Groq/Gemini`. | Prompt production version and persisted evaluation runs with accuracy, latency, estimated cost, and per-case results. The built-in run makes 80 gateway calls and consumes provider quota and team budget. |
+| **M7 · Observability** | Make several gateway requests, including a cache hit and a chaos fallback. Inspect the dashboard and **Recent traces**. | Request count, p50/p95 latency, error and cache-hit rates, spend by team, provider, route, input/output tokens, cost, fallback, and error fields. Trace persistence is asynchronous, so refresh after a short wait. |
+| **M8 · Refund agent** | The refund simulator exercises policy and approval paths. For the complete LLM tool loop, run the reference agent using the local setup below with input such as `Please check order T-1001. It arrived damaged.` | Agent calls pass through the gateway; its requests should appear in **Recent traces**. The simulator itself is a deterministic policy test and does not call an LLM. |
+| **G1 · Admin UI** | Create and edit a team; change routing policy, RPM, token/budget limits, and blocked topics; create and deactivate a key. | Updated team and key tables. A new API key is shown once when created. |
+| **G2 · Load test** | Run the Locust command under [Load-test procedure](#load-test-procedure). | Locust output and measured p95. Do not treat an unrun benchmark as a pass. |
+| **G3 · Shadow traffic** | Create a `shadow` experiment with `{"candidate":"gemini","sample_rate":0.1}` and send ordinary tool-free requests. | Experiment report with candidate/baseline latency, cost, errors, request count, and answer similarity after the shadow worker processes events. |
+| **Bonus · A/B and feedback** | Create an `ab` experiment using the UI's sample two-provider config. Send `auto` requests with the same **Sticky user key** to keep assignment stable; record a score against a request ID. | Variant report, feedback count/mean score, and feedback table. |
+| **Bonus · MCP** | In **MCP client playground**, connect and list tools. Try `top_spending_team` with `{"day":"2026-12-26"}` (use a date with trace data), or leave arguments blank for yesterday. | Aggregate team spend, cache, or error metrics from the MCP server. The UI needs `MCP_URL` and `MCP_TOKEN`. |
+| **Bonus · Hindi PII** | Use the Hindi-digit PII preset under **Gateway playground**. | Provider-facing text and persisted traces should use redacted placeholders. Detection is pattern-based and is not a guarantee of complete Hindi-language PII detection. |
+
+### Notes for interpreting results
+
+- A mock provider is useful for wiring checks, but it does not prove real-provider quality, quotas, or tool behavior.
+- The cache test should preserve tenant isolation. A semantic match is best-effort and requires embeddings; requests with PII and tool calls intentionally bypass cache.
+- The JSON-schema repair path can be provider-dependent because whether the initial answer is invalid is not deterministic.
+- The human approval path is for eligible refunds **above ₹2,000**. A non-delivered order or a request outside the seven-day window is rejected by policy before human approval.
+- The hosted reference agent has no dedicated web chat endpoint. Run the CLI agent locally as described below; the Admin UI simulator is not a substitute for that agent loop.
+- The project does not publish a 50-stream benchmark result yet. Measure it on the target machine and include hardware and configuration with any result.
+
+## Architecture at a glance
 
 ```text
-Tomato teams / refund agent
+Product teams / refund agent
           |
           v
- FastAPI Gateway :8000  (hot path)
- auth + RPM + budget -> PII/topic guardrails -> exact/semantic cache -> router
-          |                                      |
-          |                                      +--> Groq / Gemini / mock
-          +--> Redis Streams (non-blocking trace event)
-                         |
-                         v
-                trace worker container
-                         |
-                         v
-             Neon/local Postgres + pgvector
-                         ^
-          Platform API :8001 <--> Streamlit :8501
-          teams / keys / policies / prompts / evals / experiments
-          MCP analytics :8002 (authenticated, read-only tools)
-                         \
-                          +--> sampled shadow queue -> shadow worker
+ OpenAI-compatible Gateway -----> Groq / Gemini / mock
+          |                         routing, retry, fallback
+          |                         guardrails, cache, budgets
+          +---- Redis Streams ----> trace and shadow workers
+          |                              |
+          +------------------------------v
+                                  PostgreSQL + pgvector
+                                         ^
+             Streamlit Admin UI <---- Platform API
+                     |
+                     +---------------> MCP analytics server
 ```
 
-## What is implemented
+See [ARCHITECTURE.md](ARCHITECTURE.md) for request flows, service boundaries, data handling, and operational limits.
 
-- `POST /v1/chat/completions`: OpenAI-style request/response, SSE streaming, standard tool definitions/tool calls forwarded to providers.
-- Per-team bearer keys stored as SHA-256 hashes; `auto` and unknown model names use the team's routing policy.
-- Groq, Gemini OpenAI-compatible adapters, and deterministic mock provider.
-- Cheapest, rolling-p50 fastest, and best-quality routing; transient retry/backoff, Redis circuit breaker, and request-scoped `X-Tomato-Chaos: fail-provider=<name>`.
-- Per-team RPM enforcement and atomic Redis INR/token reservations based on estimated maximum request size, reconciled with provider usage.
-- Phone, email, Aadhaar, and PAN redaction, including Devanagari digits; keyword and optional embedding-based blocked-topic policy.
-- Exact Redis cache plus optional pgvector semantic cache. Team, prompt/context, route, parameters, and identifiers scope matches; tool and PII requests bypass cache.
-- JSON-schema validation and one repair cycle. Schema-constrained streams are buffered and validated before SSE is emitted.
-- Prompt registry with immutable versions and production promotion without redeployment.
-- Redis Stream trace events and idempotent trace worker; dashboard p50/p95, error rate, spend, and cache metrics.
-- Persisted evaluation datasets/runs/results, sticky weighted A/B experiments, feedback, and sampled tool-free shadow comparisons.
-- Refund agent with `get_order`, `check_refund_policy`, `issue_refund`, `escalate`; policy is enforced in code and refund issuance is idempotent. Eligible refunds above ₹2,000 create a durable approval request and the customer chat waits for an authorized reviewer. Review requests in the admin UI under **Refund approvals**. The chat wait limit defaults to 600 seconds (`REFUND_APPROVAL_WAIT_SECONDS`); if it expires, the request remains pending and can still be decided from the UI. Refunds of exactly ₹2,000 or less do not require approval.
-- Streamlit team/key/budget/policy, prompt promotion, and experiment admin UI.
-- Authenticated HTTP MCP analytics tools for top team spend, error rate,
-  and cache hit rate.
+## Local setup
 
-## Important implementation limits to disclose
+### Requirements
 
-Provider prices are illustrative INR estimates and must be updated from provider documentation. Budget reservations use conservative estimated output limits and reconcile on provider usage; exact provider billing depends on provider usage reporting. Topic embeddings and semantic cache gracefully fall back when Gemini/pgvector are unavailable. Hindi PII covers Devanagari digit normalization with existing patterns and remains heuristic. A/B assignment is sticky when clients send `user` or `X-Tomato-Sticky-Key`; otherwise a request ID is used. Shadow execution is best effort and queued through Redis. Free hosting sleeps and has quotas, so it cannot guarantee high availability.
+- Python 3.11 or later
+- Docker Desktop/Engine with Docker Compose
+- Groq and Google AI Studio credentials for real provider calls (the mock provider is available for basic checks)
 
-Do not claim that all M1–M8 acceptance criteria are fully production-complete without running the listed tests and completing the hardening items below. In particular, benchmark 50 concurrent streams locally and publish measured results rather than inventing numbers.
+### Start the platform
 
-## Prerequisites
-
-- Python 3.11+
-- Docker Desktop / Docker Engine with Compose
-- VS Code (recommended extensions: Python, Docker)
-- Free accounts/API keys: Groq and Google AI Studio (Gemini)
-
-## Local setup (VS Code)
-
-1. Clone your repository and open the `tomato` folder in VS Code.
-2. Copy environment template:
+1. Clone the repository and open its directory.
+2. Create local configuration:
 
    ```bash
    cp .env.example .env
    ```
 
-3. Add your `GROQ_API_KEY` and `GEMINI_API_KEY` to `.env`. Keep `.env` out of Git. Set a new `ADMIN_TOKEN`.
-   Set a separate high-entropy `MCP_TOKEN` to protect the read-only MCP endpoint.
-4. Start services:
+3. Set `ADMIN_TOKEN`, `MCP_TOKEN`, `GROQ_API_KEY`, and `GEMINI_API_KEY` in `.env`. Keep this file private.
+4. Start the services:
 
    ```bash
    docker compose up --build
    ```
 
-5. Check services:
+5. Open the local services:
 
-   - Gateway: http://localhost:8000/health
-   - Platform: http://localhost:8001/health
-   - Swagger: http://localhost:8000/docs and http://localhost:8001/docs
-   - Admin UI: http://localhost:8501
-   - MCP Streamable HTTP endpoint: http://localhost:8002/mcp (Bearer `MCP_TOKEN`)
+   - Admin UI: <http://localhost:8501>
+   - Gateway: <http://localhost:8000> and <http://localhost:8000/docs>
+   - Platform API: <http://localhost:8001> and <http://localhost:8001/docs>
+   - MCP health: <http://localhost:8002/health>; MCP endpoint: <http://localhost:8002/mcp>
 
-6. Create a team/key using the platform API:
-
-   ```bash
-   curl -X POST http://localhost:8001/api/teams \
-     -H 'Authorization: Bearer change-me' -H 'Content-Type: application/json' \
-     -d '{"name":"refund-agent","rpm":60,"budget_inr":100,"token_budget":100000,"policy":"cheapest"}'
-   ```
-
-   Copy the returned `api_key`. Put it in `AGENT_API_KEY` when running the agent.
-7. Seed mock orders:
+6. In the UI, create a team and copy its API key. Keys are not shown again after creation.
+7. Seed the mock order database:
 
    ```bash
    docker compose exec platform python -m agent.seed_orders
    ```
 
-8. Run the reference agent:
+8. Run the reference agent through the gateway:
 
    ```bash
-   docker compose exec -e AGENT_API_KEY=YOUR_KEY platform python -m agent.refund_agent
+   docker compose exec -e AGENT_API_KEY=YOUR_TEAM_KEY platform python -m agent.refund_agent
    ```
 
-   Example customer input: `Please check order T-1001. It arrived damaged.`
+   Example input: `Please check order T-1001. It arrived damaged.`
 
-## Test hooks
+## API quick reference
 
-Set `ENABLE_EVAL_HOOKS=true` in `.env` and restart services.
+### Chat completions
 
 ```bash
-curl -X POST http://localhost:8001/api/eval/team \
+curl -X POST https://tomato-gateway.onrender.com/v1/chat/completions \
+  -H 'Authorization: Bearer YOUR_TEAM_KEY' \
   -H 'Content-Type: application/json' \
-  -d '{"rpm":30,"budget_inr":20,"blocked_topics":["gambling"]}'
-
-curl http://localhost:8001/api/eval/providers
+  -d '{"model":"auto","messages":[{"role":"user","content":"Explain the refund policy briefly."}]}'
 ```
 
-The chaos header is request-scoped and does not intentionally mutate shared breaker state:
+Streaming uses the same endpoint and body with `"stream":true`. Requests accept the OpenAI tools format. Use the per-team `auto` (or another unknown model name) to invoke the team's routing policy.
+
+Chaos example:
 
 ```bash
-curl http://localhost:8000/v1/chat/completions \
+curl -X POST https://tomato-gateway.onrender.com/v1/chat/completions \
   -H 'Authorization: Bearer YOUR_TEAM_KEY' \
   -H 'Content-Type: application/json' \
   -H 'X-Tomato-Chaos: fail-provider=groq' \
   -d '{"model":"auto","messages":[{"role":"user","content":"Hello Tomato"}]}'
 ```
 
-Provider names accepted by the chaos header: `groq`, `gemini`, `mock`.
+Supported chaos provider names are `groq`, `gemini`, and `mock`.
 
-## OpenAI SDK usage
+### Admin API
 
-```python
-from openai import OpenAI
-client = OpenAI(base_url='http://localhost:8000/v1', api_key='YOUR_TEAM_KEY')
-response = client.chat.completions.create(
-    model='auto',
-    messages=[{'role':'user','content':'Summarise this refund request'}],
-)
-print(response.choices[0].message.content)
-```
+Platform control endpoints require `Authorization: Bearer ADMIN_TOKEN`. Start with `/docs` for the deployed schema. The optional public evaluator hooks are only available when `ENABLE_EVAL_HOOKS=true`:
 
-Streaming:
+- `POST /api/eval/team` creates an evaluation team and returns an API key.
+- `GET /api/eval/providers` lists accepted chaos-provider names.
 
-```python
-stream = client.chat.completions.create(
-    model='auto', messages=[{'role':'user','content':'Explain refund policy'}], stream=True
-)
-for chunk in stream:
-    print(chunk.choices[0].delta.content or '', end='')
-```
+The team-creation hook intentionally has no admin auth for evaluator compatibility. Keep it disabled outside the evaluation window.
 
-## Prompt registry
+## Deployment and wake-up behavior
 
-Create an immutable version:
+The Render blueprint defines gateway, platform, and MCP services in Singapore. PostgreSQL and Redis URLs, provider credentials, and tokens are deployment secrets; see `render.yaml` and `.env.example` for variable names. The Admin UI is deployed separately on Streamlit Community Cloud and needs `PLATFORM_URL`, `ADMIN_TOKEN`, `GATEWAY_URL`, `MCP_URL`, and `MCP_TOKEN` configured as Streamlit secrets/environment variables.
+
+Render Free services can sleep when idle. At the start of judging, open the health URLs above, wait a few minutes for sleeping services to start, and retry the UI operation if its first request fails. The trace/shadow workers run inline with the platform service in the current blueprint, so a cold or sleeping platform service also delays persisted traces and experiment reports.
+
+## Load-test procedure
+
+The Locust scenario uses concurrent SSE requests and reports a gateway-overhead estimate by subtracting provider duration from client-observed stream time. From a local environment with the services running and a test team key:
 
 ```bash
-curl -X POST http://localhost:8001/api/prompts \
- -H 'Authorization: Bearer change-me' -H 'Content-Type: application/json' \
- -d '{"name":"refund_triage","template":"Classify this refund request for {customer}: {case}"}'
+TEAM_API_KEY=YOUR_TEAM_KEY locust -f locustfile.py --headless -u 50 -r 10 -t 5m --host http://localhost:8000
 ```
 
-Promote version 2 without deploying:
+Record machine CPU/RAM, provider, Redis/database placement, and the reported p95. The estimate still includes client/network overhead. **No measured benchmark result is claimed in this repository.**
 
-```bash
-curl -X POST http://localhost:8001/api/prompts/refund_triage/promote/2 \
- -H 'Authorization: Bearer change-me'
-```
-
-Use it from the gateway with `prompt_name` and `prompt_variables` fields in the chat request.
-
-## MCP analytics tools
-
-The MCP service exposes `top_spending_team`, `error_rate`, and `cache_stats`.
-Each tool accepts an optional `day` argument in `YYYY-MM-DD` format and
-defaults to yesterday. Connect an MCP client to `http://localhost:8002/mcp`
-with `Authorization: Bearer $MCP_TOKEN`. The endpoint returns only aggregate
-trace metrics and is read-only.
-
-The Streamlit admin UI includes an **MCP client playground** for connecting,
-listing tools, and calling them. Set `MCP_URL` to the MCP service's `/mcp`
-endpoint and `MCP_TOKEN` in the UI environment or Streamlit secrets; never put
-the token in source control. The playground only exposes the MCP service's
-read-only analytics tools.
-
-## Experiments and evaluations
-
-Create an A/B experiment through `POST /api/experiments` using two variants
-with provider and positive weight fields. Clients can make assignments sticky
-by sending `X-Tomato-Sticky-Key` (or the OpenAI `user` field). Read variant
-metrics at `/api/experiments/{id}/report`; post feedback to
-`/api/experiments/{id}/feedback` with request ID, variant, and a 0–1 score.
-
-Create a shadow experiment with a candidate provider and `sample_rate` between
-0 and 1. Sampled tool-free requests are queued to Redis; the shadow worker
-stores latency, cost, errors, and answer similarity without exposing candidate
-answers. Use the same report endpoint for the aggregate.
-
-To run the persisted four-way eval, set `EVAL_API_KEY` to a team key and run:
-
-```bash
-docker compose exec platform python -m workers.eval_runner
-```
-
-The runner creates the 20-case dataset and two immutable prompt versions when
-needed, records each run/result in Postgres, and writes `eval_report.json` in
-its working directory.
-
-## Tests
+## Run the automated tests
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate       # Windows: .venv\\Scripts\\activate
+source .venv/bin/activate
 pip install -r requirements.txt
 pytest -q
 ```
 
-## Deployment using free tiers
+Test files cover gateway contracts, guardrails, platform/gateway integration, refund approval, retry policy, routing/experiments, semantic scope/billing, MCP auth, and connectivity diagnostics. Running the suite is separate from the judge-facing UI checks above.
 
-- Create Neon PostgreSQL with pgvector enabled in or near Singapore. Use Neon’s direct connection string for startup advisory-lock compatibility; change its driver prefix to `postgresql+psycopg://` and preserve the query parameters, including `sslmode=require`.
-- Create Upstash Redis in or near Singapore and use its TLS TCP connection string (`rediss://...`) for `REDIS_URL`. Do not use the Upstash REST URL/token; this app needs Redis protocol features including Streams and scripts.
-- Deploy gateway and platform as separate Render web services from the same public repo and Dockerfile, with different start commands:
-  - `uvicorn gateway.main:app --host 0.0.0.0 --port $PORT`
-  - `uvicorn platform_service.main:app --host 0.0.0.0 --port $PORT`
-- The Render platform service starts trace and shadow consumers as background threads with `RUN_INLINE_WORKERS=true`; Compose runs both workers as separate services.
-- Deploy Streamlit Community Cloud with `ui/admin.py`, and set `PLATFORM_URL` and `ADMIN_TOKEN` secrets.
-- `render.yaml` pins the gateway, platform, and MCP services to Render Singapore. Set all provider keys and data-service URLs as deployment secrets. Never commit `.env` or keys. The blueprint defaults `ENABLE_EVAL_HOOKS=false`; enable it temporarily only when the public evaluation hooks are needed, then turn it off again.
-- Free Render web services sleep after inactivity and free plans may not provide durable background workers. Wake both services before a demo and keep the gateway warm during the judging window.
+## Current limits
 
-## Load test and engineering evidence
-
-The Locust scenario sends concurrent SSE requests to the mock provider and
-reports `gateway-overhead-estimate` by subtracting the provider duration
-comment from client-observed stream time. Run 50 users with:
-
-```bash
-TEAM_API_KEY=YOUR_KEY locust -f locustfile.py --headless -u 50 -r 10 -t 5m --host http://localhost:8000
-```
-
-The timing is an estimate: it includes client/network overhead and subtracts
-provider stream time measured in the gateway. Run it on the machine used for
-development, record CPU/RAM, and publish the actual p95. No benchmark was run
-for this update, so no performance number is claimed. A free cloud instance
-is unlikely to meet the 50 ms p95 target. Provider rate limits and Redis/
-database quotas are likely first bottlenecks at 10x.
-
-## Remaining operational checks
-
-1. Run the complete test suite and integration checks with Python 3.11+ and Docker.
-2. Verify real Groq/Gemini streaming, tools, chaos fallback, provider usage, and quota behavior.
-3. Run the 50-stream Locust test and publish machine specs and measured p95; do not infer or invent results.
-4. Deploy from `render.yaml`, set all `sync:false` secrets, and verify health, MCP auth, eval hooks, and inline workers.
-5. Run A/B and shadow experiments against the deployed service and retain their reports.
-6. Add Alembic migrations, tenant-scoped admin roles, and CI before production use.
-
-## Walkthrough talking points
-
-- **Hot path:** request authentication, limits, guardrails, cache and provider call; trace enqueue is best-effort and never awaited for persistence.
-- **Circuit breaker:** repeated provider failures open the breaker; after cooldown one half-open probe is allowed; success closes it.
-- **Cache safety:** team filter, strict threshold, scope fingerprint, exact identifier/number match, TTL, and no tool/PII caching.
-- **10x traffic:** provider quotas and free hosting CPU first, then Redis command quota and database trace writes; validate with load tests.
+- Provider prices are illustrative INR estimates; update them against provider billing data before production use. Usage is reconciled from provider-reported tokens where available.
+- Semantic caching depends on Gemini embeddings and pgvector. It fails open if embedding or vector lookup is unavailable.
+- Topic and Hindi PII detection are heuristics. Do not treat them as complete compliance controls.
+- The reference agent is a CLI example, not a production customer chat service. Approval waits are bounded by `REFUND_APPROVAL_WAIT_SECONDS` (default 600 seconds); a timed-out request remains pending for an admin decision.
+- Free hosting has cold starts, quotas, and limited worker guarantees. This is a hackathon platform, not a production-certified service.
+- The hosted Admin UI URL is intentionally not guessed; use the exact Streamlit Community Cloud link shared by the project owner.
