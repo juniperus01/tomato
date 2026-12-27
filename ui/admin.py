@@ -39,15 +39,76 @@ async def call_mcp_tool(url,token,name,arguments):
    await session.initialize()
    result=await session.call_tool(name,arguments)
    return result.model_dump(mode='json',by_alias=True)
+def mcp_error_summary(error,secret):
+ pending=[error]; details=[]
+ while pending and len(details)<4:
+  current=pending.pop(0)
+  nested=getattr(current,'exceptions',None)
+  if nested:
+   pending[0:0]=list(nested)
+   continue
+  detail=str(current).replace(secret,'[redacted]') if secret else str(current)
+  detail=' '.join(detail.split())[:240]
+  details.append(f'{type(current).__name__}: {detail}' if detail else type(current).__name__)
+ return '; '.join(details) or type(error).__name__
 base=configured_value('PLATFORM_URL','http://localhost:8001'); token=configured_value('ADMIN_TOKEN','change-me')
 headers={'Authorization':f'Bearer {token}'}
+data={}
 try:
  data=requests.get(base+'/api/dashboard',headers=headers,timeout=5).json()
  c1,c2,c3,c4=st.columns(4)
  c1.metric('Requests',data.get('requests',0)); c2.metric('p50 latency',f"{data.get('p50_ms',0)} ms"); c3.metric('p95 latency',f"{data.get('p95_ms',0)} ms"); c4.metric('Error rate',f"{data.get('error_rate',0):.1%}")
  st.subheader('Spend by team'); st.bar_chart(data.get('spend_by_team',{}))
- st.subheader('Recent traces'); st.dataframe(data.get('recent_traces',[]),use_container_width=True)
 except Exception as e: st.warning(f'Platform API unavailable: {e}')
+
+st.subheader('MCP client playground')
+st.caption('Connect to Tomato MCP, inspect its tools, and call the read-only analytics tools from this UI.')
+mcp_url=configured_value('MCP_URL','http://localhost:8002/mcp')
+mcp_token=configured_value('MCP_TOKEN','')
+st.caption(f'MCP endpoint: {mcp_url}')
+if st.button('Check MCP health',key='check_mcp_health'):
+ normalized_mcp_url=mcp_url.rstrip('/')
+ health_url=normalized_mcp_url[:-4]+'/health' if normalized_mcp_url.endswith('/mcp') else normalized_mcp_url+'/health'
+ try:
+  health_response=requests.get(health_url,timeout=5)
+  if health_response.ok:
+   st.success(f'MCP service is reachable (HTTP {health_response.status_code}).')
+  else:
+   st.error(f'MCP health check returned HTTP {health_response.status_code}.')
+ except requests.RequestException as exc:
+  st.error(f'MCP health check failed ({type(exc).__name__}). Check MCP_URL and service availability.')
+if not mcp_token:
+ st.info('Set MCP_TOKEN in the Streamlit app secrets or environment to enable the MCP client.')
+else:
+ if st.button('Connect and list MCP tools',key='connect_mcp'):
+  try:
+   st.session_state['mcp_tools']=asyncio.run(list_mcp_tools(mcp_url,mcp_token))
+   st.success(f"Connected. Found {len(st.session_state['mcp_tools'])} tools.")
+  except Exception as exc:
+   st.error(f'MCP connection failed: {mcp_error_summary(exc,mcp_token)}')
+ mcp_tools=st.session_state.get('mcp_tools',[])
+ if mcp_tools:
+  tool_names=[tool['name'] for tool in mcp_tools]
+  chosen_tool_name=st.selectbox('MCP tool',tool_names,key='mcp_tool_choice')
+  chosen_tool=next(tool for tool in mcp_tools if tool['name']==chosen_tool_name)
+  with st.expander('Tool description and input schema'):
+   st.write(chosen_tool.get('description',''))
+   st.json(chosen_tool.get('inputSchema',{}))
+  tool_arguments_text=st.text_area('Tool arguments (JSON)',value='{}',key='mcp_tool_arguments')
+  if st.button('Call MCP tool',key='call_mcp_tool'):
+   try:
+    tool_arguments=json.loads(tool_arguments_text)
+    if not isinstance(tool_arguments,dict):
+     st.error('Tool arguments must be a JSON object.')
+    else:
+     tool_result=asyncio.run(call_mcp_tool(mcp_url,mcp_token,chosen_tool_name,tool_arguments))
+     st.json(tool_result)
+   except json.JSONDecodeError as exc:
+    st.error(f'Invalid JSON arguments: {exc}')
+   except Exception as exc:
+    st.error(f'MCP tool call failed: {mcp_error_summary(exc,mcp_token)}')
+st.subheader('Recent traces')
+st.dataframe(data.get('recent_traces',[]),use_container_width=True)
 
 st.divider(); st.subheader('Create team')
 with st.form('team'):
@@ -225,41 +286,3 @@ if exp_response.ok:
      st.caption('No feedback recorded yet.')
    else:
     st.error(feedback_response.text)
-
-st.divider()
-
-st.subheader('MCP client playground')
-st.caption('Connect to Tomato MCP, inspect its tools, and call the read-only analytics tools from this UI.')
-mcp_url=configured_value('MCP_URL','http://localhost:8002/mcp')
-mcp_token=configured_value('MCP_TOKEN','')
-st.caption(f'MCP endpoint: {mcp_url}')
-if not mcp_token:
- st.info('Set MCP_TOKEN in the Streamlit app secrets or environment to enable the MCP client.')
-else:
- if st.button('Connect and list MCP tools',key='connect_mcp'):
-  try:
-   st.session_state['mcp_tools']=asyncio.run(list_mcp_tools(mcp_url,mcp_token))
-   st.success(f"Connected. Found {len(st.session_state['mcp_tools'])} tools.")
-  except Exception as exc:
-   st.error(f'MCP connection failed ({type(exc).__name__}). Check MCP_URL, MCP_TOKEN, and service availability.')
- mcp_tools=st.session_state.get('mcp_tools',[])
- if mcp_tools:
-  tool_names=[tool['name'] for tool in mcp_tools]
-  chosen_tool_name=st.selectbox('MCP tool',tool_names,key='mcp_tool_choice')
-  chosen_tool=next(tool for tool in mcp_tools if tool['name']==chosen_tool_name)
-  with st.expander('Tool description and input schema'):
-   st.write(chosen_tool.get('description',''))
-   st.json(chosen_tool.get('inputSchema',{}))
-  tool_arguments_text=st.text_area('Tool arguments (JSON)',value='{}',key='mcp_tool_arguments')
-  if st.button('Call MCP tool',key='call_mcp_tool'):
-   try:
-    tool_arguments=json.loads(tool_arguments_text)
-    if not isinstance(tool_arguments,dict):
-     st.error('Tool arguments must be a JSON object.')
-    else:
-     tool_result=asyncio.run(call_mcp_tool(mcp_url,mcp_token,chosen_tool_name,tool_arguments))
-     st.json(tool_result)
-   except json.JSONDecodeError as exc:
-    st.error(f'Invalid JSON arguments: {exc}')
-   except Exception as exc:
-    st.error(f'MCP tool call failed ({type(exc).__name__}). Check the input and service availability.')
