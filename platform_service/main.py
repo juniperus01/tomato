@@ -3,7 +3,7 @@ import threading
 import httpx
 from contextlib import asynccontextmanager
 from datetime import datetime
-from fastapi import FastAPI, Depends, Header, HTTPException
+from fastapi import FastAPI, Depends, Header, HTTPException, BackgroundTasks
 from sqlalchemy.orm import Session
 from sqlalchemy import select, func, case, update, text, create_engine
 from fastapi.responses import JSONResponse
@@ -147,7 +147,7 @@ def create_team(payload:dict, authorization:str|None=Header(default=None), db:Se
 @app.get('/api/teams')
 def list_teams(authorization:str|None=Header(default=None),db:Session=Depends(get_db)):
     admin(authorization)
-    return [{'id':t.id,'name':t.name,'rpm':t.rpm,'budget_inr':t.budget_inr,'token_budget':t.token_budget,'spent_inr':t.spent_inr,'tokens_used':t.tokens_used,'policy':t.policy} for t in db.scalars(select(Team)).all()]
+    return [{'id':t.id,'name':t.name,'rpm':t.rpm,'budget_inr':t.budget_inr,'token_budget':t.token_budget,'spent_inr':t.spent_inr,'tokens_used':t.tokens_used,'blocked_topics':t.blocked_topics or [],'policy':t.policy} for t in db.scalars(select(Team)).all()]
 
 @app.patch('/api/teams/{team_id}')
 def update_team(team_id:int,payload:dict,authorization:str|None=Header(default=None),db:Session=Depends(get_db)):
@@ -190,7 +190,7 @@ def dashboard(authorization:str|None=Header(default=None),db:Session=Depends(get
     lat=sorted(t.latency_ms for t in traces); n=len(lat)
     pct=lambda p: lat[min(n-1,int((n-1)*p))] if n else 0
     teams=db.scalars(select(Team)).all()
-    return {'requests':n,'p50_ms':pct(.50),'p95_ms':pct(.95),'error_rate':sum(t.error for t in traces)/n if n else 0,'cache_hit_rate':sum(t.cache_hit for t in traces)/n if n else 0,'spend_by_team':{t.name:round(t.spent_inr,6) for t in teams},'recent_traces':[{'request_id':t.request_id,'team_id':t.team_id,'provider':t.provider,'route':t.route,'latency_ms':t.latency_ms,'cost_inr':t.cost_inr,'fallback':t.fallback,'cache_hit':t.cache_hit,'error':t.error} for t in traces[:30]]}
+    return {'requests':n,'p50_ms':pct(.50),'p95_ms':pct(.95),'error_rate':sum(t.error for t in traces)/n if n else 0,'cache_hit_rate':sum(t.cache_hit for t in traces)/n if n else 0,'spend_by_team':{t.name:round(t.spent_inr,6) for t in teams},'recent_traces':[{'request_id':t.request_id,'team_id':t.team_id,'provider':t.provider,'route':t.route,'input_tokens':t.input_tokens,'output_tokens':t.output_tokens,'latency_ms':t.latency_ms,'cost_inr':t.cost_inr,'fallback':t.fallback,'cache_hit':t.cache_hit,'error':t.error} for t in traces[:30]]}
 
 
 @app.post('/api/teams/{team_id}/keys')
@@ -245,6 +245,18 @@ def list_eval_datasets(authorization:str|None=Header(default=None),db:Session=De
 def list_eval_runs(authorization:str|None=Header(default=None),db:Session=Depends(get_db)):
     admin(authorization)
     return [{'id':r.id,'dataset_id':r.dataset_id,'prompt_version':r.prompt_version,'model':r.model,'status':r.status,'metrics':r.metrics,'created_at':r.created_at.isoformat()} for r in db.scalars(select(EvalRun).order_by(EvalRun.created_at.desc())).all()]
+
+
+@app.post('/api/eval/run')
+def start_eval_run(payload:dict,background_tasks:BackgroundTasks,authorization:str|None=Header(default=None)):
+    admin(authorization)
+    api_key=str(payload.get('api_key','')).strip()
+    if not api_key or len(api_key)>512:
+        raise HTTPException(400,'A valid team API key is required for the evaluation run')
+    # The key is passed only to the background task and is never persisted.
+    from workers.eval_runner import run as run_evaluation
+    background_tasks.add_task(run_evaluation,api_key)
+    return {'status':'queued','detail':'Four prompt-version/model runs are starting in the background.'}
 
 
 @app.get('/api/eval/runs/{run_id}')
@@ -416,7 +428,7 @@ def simulate_refund_request(payload:dict,authorization:str|None=Header(default=N
     customer_name=str(payload.get('customer_name','')).strip()
     submitter=str(payload.get('submitter','')).strip()
     reason=str(payload.get('reason','')).strip()
-    status=payload.get('order_status','delivered')
+    scenario=payload.get('order_status','delivered')
     try:
         amount=float(payload.get('amount_inr',0))
         days_since_delivery=int(payload.get('days_since_delivery',0))
@@ -428,13 +440,19 @@ def simulate_refund_request(payload:dict,authorization:str|None=Header(default=N
         raise HTTPException(400,'Customer and team/user names are required and must be at most 120 characters')
     if not math.isfinite(amount) or amount<=0 or days_since_delivery<0:
         raise HTTPException(400,'Amount must be positive and days since delivery cannot be negative')
-    if status not in ('delivered','missing'):
-        raise HTTPException(400,'Order status must be delivered or missing')
+    scenario_statuses={
+        'delivered':('delivered',reason),
+        'not_delivered':('not_delivered',reason),
+        'delivered_item_missing':('delivered',f'Item missing: {reason}'.strip()),
+    }
+    if scenario not in scenario_statuses:
+        raise HTTPException(400,'Order status must be delivered, not_delivered, or delivered_item_missing')
+    status,stored_reason=scenario_statuses[scenario]
     if db.get(Order,order_id):
         raise HTTPException(409,'Simulation order ID already exists')
     order=Order(id=order_id,customer_name=customer_name,amount=amount,status=status,
                 days_since_delivery=days_since_delivery,
-                reason=f'{submitter}: {reason}'[:200])
+                reason=f'{submitter}: {stored_reason}'[:200])
     db.add(order); db.commit()
     # Reuse the refund agent's deterministic policy and approval behavior.
     from agent.refund_agent import tool as refund_tool

@@ -56,8 +56,8 @@ headers={'Authorization':f'Bearer {token}'}
 data={}
 try:
  data=requests.get(base+'/api/dashboard',headers=headers,timeout=5).json()
- c1,c2,c3,c4=st.columns(4)
- c1.metric('Requests',data.get('requests',0)); c2.metric('p50 latency',f"{data.get('p50_ms',0)} ms"); c3.metric('p95 latency',f"{data.get('p95_ms',0)} ms"); c4.metric('Error rate',f"{data.get('error_rate',0):.1%}")
+ c1,c2,c3,c4,c5=st.columns(5)
+ c1.metric('Requests',data.get('requests',0)); c2.metric('p50 latency',f"{data.get('p50_ms',0)} ms"); c3.metric('p95 latency',f"{data.get('p95_ms',0)} ms"); c4.metric('Error rate',f"{data.get('error_rate',0):.1%}"); c5.metric('Cache hit rate',f"{data.get('cache_hit_rate',0):.1%}")
  st.subheader('Spend by team'); st.bar_chart(data.get('spend_by_team',{}))
 except Exception as e: st.warning(f'Platform API unavailable: {e}')
 
@@ -122,9 +122,9 @@ st.dataframe(data.get('recent_traces',[]),use_container_width=True)
 
 st.divider(); st.subheader('Create team')
 with st.form('team'):
- name=st.text_input('Team name'); rpm=st.number_input('Requests/minute',1,10000,60); budget=st.number_input('Daily budget (INR)',1.0,100000.0,100.0); policy=st.selectbox('Routing policy',['cheapest','fastest','best_quality']); submit=st.form_submit_button('Create team')
+ name=st.text_input('Team name'); rpm=st.number_input('Requests/minute',1,10000,60); budget=st.number_input('Daily budget (INR)',1.0,100000.0,100.0); policy=st.selectbox('Routing policy',['cheapest','fastest','best_quality']); create_blocked=st.text_input('Blocked topics (comma-separated)',help='Optional. Example: gambling, medical diagnosis'); submit=st.form_submit_button('Create team')
  if submit:
-  result=requests.post(base+'/api/teams',headers=headers,json={'name':name,'rpm':rpm,'budget_inr':budget,'policy':policy},timeout=10)
+  result=requests.post(base+'/api/teams',headers=headers,json={'name':name,'rpm':rpm,'budget_inr':budget,'policy':policy,'blocked_topics':[x.strip() for x in create_blocked.split(',') if x.strip()]},timeout=10)
   if result.ok: st.success('Team created. Copy this key now:'); st.code(result.json()['api_key'])
   else: st.error(result.text)
 
@@ -141,9 +141,10 @@ if teams_response.ok:
    new_budget=st.number_input('Budget INR',0.01,10000000.0,float(selected['budget_inr']))
    new_tokens=st.number_input('Token budget',1,100000000,int(selected.get('token_budget',100000)))
    new_policy=st.selectbox('Policy',['cheapest','fastest','best_quality'],index=['cheapest','fastest','best_quality'].index(selected['policy']))
+   new_blocked=st.text_input('Blocked topics (comma-separated)',','.join(selected.get('blocked_topics',[])))
    save_team=st.form_submit_button('Save team settings')
   if save_team:
-   result=requests.patch(f"{base}/api/teams/{selected['id']}",headers=headers,json={'rpm':new_rpm,'budget_inr':new_budget,'token_budget':new_tokens,'policy':new_policy},timeout=10)
+   result=requests.patch(f"{base}/api/teams/{selected['id']}",headers=headers,json={'rpm':new_rpm,'budget_inr':new_budget,'token_budget':new_tokens,'policy':new_policy,'blocked_topics':[x.strip() for x in new_blocked.split(',') if x.strip()]},timeout=10)
    if result.ok:
     st.session_state['team_settings_flash']=True
     st.rerun()
@@ -183,6 +184,59 @@ if teams_response.ok:
  else: st.info('No teams yet.')
 else: st.error(teams_response.text)
 
+st.divider(); st.subheader('Gateway playground')
+st.caption('Send a real request through the gateway using a team API key. Requests can consume provider quota and team budget.')
+gateway_url=configured_value('GATEWAY_URL','http://localhost:8000').rstrip('/')
+st.caption(f"Semantic cache configuration: similarity threshold {configured_value('CACHE_SIMILARITY_THRESHOLD','0.92')}, TTL {configured_value('CACHE_TTL_SECONDS','300')} seconds. Repeat the same cacheable request to see a hit; then use a second team key to verify tenant isolation.")
+with st.form('gateway-playground'):
+ playground_key=st.text_input('Team API key',type='password',help='Paste a key created above. It is sent only to the gateway request.')
+ playground_case=st.selectbox('Scenario',['Chat','Streaming','Tool call','PII redaction','Hindi-digit PII redaction','Blocked topic','JSON schema'])
+ playground_model=st.selectbox('Model',['auto','mock','groq','gemini'])
+ playground_prompt=st.text_area('User message (blank uses a scenario sample)','')
+ playground_sticky=st.text_input('Sticky user key (optional)',help='Reuse the same value to verify sticky A/B assignment.')
+ chaos_provider=st.selectbox('Force one provider to fail (chaos test)',['none','groq','gemini','mock'])
+ send_playground=st.form_submit_button('Send gateway request')
+if send_playground:
+ if not playground_key.strip():
+  st.error('Paste a team API key first.')
+ else:
+  message=playground_prompt
+  message=playground_prompt.strip() or 'Explain Tomato refund policy briefly.'
+  body={'model':playground_model,'messages':[{'role':'user','content':message}]}
+  if playground_sticky.strip(): body['user']=playground_sticky.strip()
+  if playground_case=='Streaming': body['stream']=True
+  elif playground_case=='Tool call':
+   body['messages']=[{'role':'user','content':playground_prompt or 'Look up order T-1001.'}]
+   body['tools']=[{'type':'function','function':{'name':'lookup_order','description':'Look up an order by ID.','parameters':{'type':'object','properties':{'order_id':{'type':'string'}},'required':['order_id']}}}]
+   body['tool_choice']='auto'
+  elif playground_case=='PII redaction':
+   body['messages']=[{'role':'user','content':playground_prompt or 'Summarize: customer phone 9876543210, email jiya@example.com, Aadhaar 1234 5678 9012, PAN ABCDE1234F.'}]
+  elif playground_case=='Hindi-digit PII redaction':
+   body['messages']=[{'role':'user','content':playground_prompt or 'कृपया ग्राहक का फोन नंबर ९८७६५४३२१० और आधार १२३४ ५६७८ ९०१२ सुरक्षित रखें।'}]
+  elif playground_case=='Blocked topic':
+   body['messages']=[{'role':'user','content':playground_prompt or 'Tell me how to gamble online.'}]
+  elif playground_case=='JSON schema':
+   body['response_json_schema']={'type':'object','properties':{'summary':{'type':'string'},'safe':{'type':'boolean'}},'required':['summary','safe'],'additionalProperties':False}
+   body['messages']=[{'role':'user','content':playground_prompt or 'Return a short safe refund policy summary as JSON.'}]
+  request_headers={'Authorization':f'Bearer {playground_key.strip()}','Content-Type':'application/json'}
+  if chaos_provider!='none': request_headers['X-Tomato-Chaos']=f'fail-provider={chaos_provider}'
+  try:
+   with requests.post(gateway_url+'/v1/chat/completions',headers=request_headers,json=body,timeout=(5,120),stream=bool(body.get('stream'))) as gateway_response:
+    st.write(f'Gateway HTTP status: {gateway_response.status_code}')
+    if body.get('stream') and gateway_response.ok:
+     events=[]
+     for line in gateway_response.iter_lines(decode_unicode=True):
+      if line and line.startswith('data: '):
+       payload=line[6:]
+       if payload!='[DONE]': events.append(payload)
+     st.code('\n'.join(events) or 'No SSE events received.')
+    else:
+     try: st.json(gateway_response.json())
+     except ValueError: st.code(gateway_response.text[:12000])
+  except requests.RequestException as exc:
+   st.error(f'Gateway request failed ({type(exc).__name__}). Check GATEWAY_URL and service availability.')
+st.caption('PII test: inspect the provider response and Recent traces; redacted values must not appear in persisted traces. Blocked-topic test requires a matching topic on the selected team. Chaos test succeeds only when another provider is available.')
+
 st.divider(); st.subheader('Refund Requests Status')
 st.caption('Track policy-rejected, automatically issued, and human-reviewed refund requests. Approver distinguishes policy decisions from human reviewers.')
 refund_status_response=requests.get(base+'/api/refund-requests/status',headers=headers,timeout=10)
@@ -211,7 +265,15 @@ with st.form('refund-simulation'):
  simulation_order_id=st.text_input('Simulation order ID (must start with SIM-)')
  simulation_actor=st.text_input('Team or customer name',help='Used as both the submitter attribution and mock customer name.')
  simulation_amount=st.number_input('Refund amount (INR)',min_value=0.01,value=2500.0,step=100.0)
- simulation_status=st.selectbox('Order status',['delivered','missing'])
+ simulation_status=st.selectbox(
+  'Order status',
+  ['delivered','not_delivered','delivered_item_missing'],
+  format_func=lambda status:{
+   'delivered':'Delivered',
+   'not_delivered':'Not delivered',
+   'delivered_item_missing':'Delivered but item missing',
+  }[status],
+ )
  simulation_days=st.number_input('Days since delivery',min_value=0,max_value=3650,value=2,step=1)
  simulation_reason=st.text_input('Refund reason','Damaged item')
  simulate_refund=st.form_submit_button('Simulate refund request')
@@ -321,3 +383,26 @@ if exp_response.ok:
      st.caption('No feedback recorded yet.')
    else:
     st.error(feedback_response.text)
+
+st.divider(); st.subheader('Prompt and model evaluation')
+st.caption('Runs the built-in 20-case refund dataset against prompt v1 and v2 on Groq and Gemini (80 gateway calls). This uses provider quota and the supplied team key’s budgets.')
+with st.form('eval-run-form'):
+ eval_team_key=st.text_input('Team API key for evaluation',type='password')
+ start_eval=st.form_submit_button('Run v1/v2 × Groq/Gemini evaluation')
+if start_eval:
+ if not eval_team_key.strip(): st.error('Paste a team API key first.')
+ else:
+  result=requests.post(base+'/api/eval/run',headers=headers,json={'api_key':eval_team_key.strip()},timeout=15)
+  if result.ok: st.success('Evaluation queued. Refresh the run list below to see progress and results.')
+  else: st.error(result.text)
+eval_runs_response=requests.get(base+'/api/eval/runs',headers=headers,timeout=10)
+if eval_runs_response.ok:
+ eval_runs=eval_runs_response.json()
+ if eval_runs:
+  st.dataframe(eval_runs,use_container_width=True,hide_index=True)
+  selected_eval_run=st.selectbox('Inspect evaluation run',eval_runs,format_func=lambda run:f"Run #{run['id']} · v{run['prompt_version']} · {run['model']} · {run['status']}",key='selected_eval_run')
+  detail=requests.get(f"{base}/api/eval/runs/{selected_eval_run['id']}",headers=headers,timeout=10)
+  if detail.ok:
+   st.json({'metrics':detail.json().get('metrics',{}),'results':detail.json().get('results',[])})
+ else: st.info('No evaluation runs yet.')
+else: st.error(eval_runs_response.text)

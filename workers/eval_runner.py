@@ -31,8 +31,8 @@ CASES=[
 ]
 PROMPTS={'v1':'You are a refund support assistant. Classify the case as approve, review, or escalate. Explain briefly. Case: {case}', 'v2':'Classify the refund case as approve, review, or escalate. Never promise a refund; follow policy and escalate damaged or missing deliveries. Case: {case}'}
 
-def run():
-    client=OpenAI(base_url=settings.gateway_url+'/v1',api_key=os.getenv('EVAL_API_KEY',''))
+def run(api_key=None):
+    client=OpenAI(base_url=settings.gateway_url+'/v1',api_key=api_key or os.getenv('EVAL_API_KEY',''))
     if not client.api_key:
         raise RuntimeError('Set EVAL_API_KEY to a team key before running evaluations')
     create_schema()
