@@ -66,7 +66,12 @@ st.caption('Connect to Tomato MCP, inspect its tools, and call the read-only ana
 mcp_url=configured_value('MCP_URL','http://localhost:8002/mcp')
 mcp_token=configured_value('MCP_TOKEN','')
 st.caption(f'MCP endpoint: {mcp_url}')
-if st.button('Check MCP health',key='check_mcp_health'):
+health_col,connect_col,_=st.columns([1,1,3])
+with health_col:
+ check_mcp_health=st.button('Check MCP health',key='check_mcp_health',type='secondary')
+with connect_col:
+ connect_mcp=st.button('Connect and list tools',key='connect_mcp',type='primary',disabled=not mcp_token)
+if check_mcp_health:
  normalized_mcp_url=mcp_url.rstrip('/')
  health_url=normalized_mcp_url[:-4]+'/health' if normalized_mcp_url.endswith('/mcp') else normalized_mcp_url+'/health'
  try:
@@ -80,7 +85,7 @@ if st.button('Check MCP health',key='check_mcp_health'):
 if not mcp_token:
  st.info('Set MCP_TOKEN in the Streamlit app secrets or environment to enable the MCP client.')
 else:
- if st.button('Connect and list MCP tools',key='connect_mcp'):
+ if connect_mcp:
   try:
    st.session_state['mcp_tools']=asyncio.run(list_mcp_tools(mcp_url,mcp_token))
    st.success(f"Connected. Found {len(st.session_state['mcp_tools'])} tools.")
@@ -94,10 +99,14 @@ else:
   with st.expander('Tool description and input schema'):
    st.write(chosen_tool.get('description',''))
    st.json(chosen_tool.get('inputSchema',{}))
-  tool_arguments_text=st.text_area('Tool arguments (JSON)',value='{}',key='mcp_tool_arguments')
+  tool_arguments_text=st.text_area(
+   'Tool arguments (JSON)',value='',placeholder='{"day": "2026-12-26"}',
+   help='Optional: enter a date as YYYY-MM-DD. Leave blank to use yesterday.',
+   key='mcp_tool_arguments',
+  )
   if st.button('Call MCP tool',key='call_mcp_tool'):
    try:
-    tool_arguments=json.loads(tool_arguments_text)
+    tool_arguments=json.loads(tool_arguments_text or '{}')
     if not isinstance(tool_arguments,dict):
      st.error('Tool arguments must be a JSON object.')
     else:
@@ -107,6 +116,7 @@ else:
     st.error(f'Invalid JSON arguments: {exc}')
    except Exception as exc:
     st.error(f'MCP tool call failed: {mcp_error_summary(exc,mcp_token)}')
+st.divider()
 st.subheader('Recent traces')
 st.dataframe(data.get('recent_traces',[]),use_container_width=True)
 
@@ -118,6 +128,7 @@ with st.form('team'):
   if result.ok: st.success('Team created. Copy this key now:'); st.code(result.json()['api_key'])
   else: st.error(result.text)
 
+st.divider()
 st.subheader('Teams, budgets, policies and keys')
 teams_response=requests.get(base+'/api/teams',headers=headers,timeout=10)
 if teams_response.ok:
