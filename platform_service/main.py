@@ -313,6 +313,17 @@ def add_experiment_feedback(experiment_id:int,payload:dict,authorization:str|Non
     db.add(row); db.commit(); return {'ok':True}
 
 
+@app.get('/api/experiments/{experiment_id}/feedback')
+def list_experiment_feedback(experiment_id:int,authorization:str|None=Header(default=None),db:Session=Depends(get_db)):
+    admin(authorization); exp=db.get(Experiment,experiment_id)
+    if not exp or exp.kind!='ab': raise HTTPException(404,'A/B experiment not found')
+    rows=db.scalars(select(ExperimentFeedback).where(
+        ExperimentFeedback.experiment_id==exp.id
+    ).order_by(ExperimentFeedback.created_at.desc(),ExperimentFeedback.id.desc())).all()
+    return [{'request_id':row.request_id,'variant':row.variant,'score':row.score,
+             'created_at':row.created_at.isoformat()} for row in rows]
+
+
 @app.get('/api/experiments/{experiment_id}/report')
 def experiment_report(experiment_id:int,authorization:str|None=Header(default=None),db:Session=Depends(get_db)):
     admin(authorization); exp=db.get(Experiment,experiment_id)

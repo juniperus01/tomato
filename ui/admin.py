@@ -1,6 +1,17 @@
 import streamlit as st, requests, os, json
 st.set_page_config(page_title='Tomato AI Platform',layout='wide')
 st.title('🍅 Tomato AI Platform')
+if st.session_state.pop('team_settings_flash', False):
+ st.success('Team settings saved.')
+key_action_flash=st.session_state.pop('key_action_flash', None)
+if key_action_flash:
+ st.success(key_action_flash)
+new_api_key=st.session_state.pop('new_api_key_once', None)
+if new_api_key:
+ st.caption('Copy this API key now. It is shown only once.')
+ st.code(new_api_key)
+if st.session_state.pop('experiment_feedback_flash', False):
+ st.success('Feedback recorded.')
 def configured_value(name,default):
  value=os.getenv(name)
  if value: return value
@@ -24,13 +35,14 @@ with st.form('team'):
   if result.ok: st.success('Team created. Copy this key now:'); st.code(result.json()['api_key'])
   else: st.error(result.text)
 
+st.divider()
 st.subheader('Teams, budgets, policies and keys')
 teams_response=requests.get(base+'/api/teams',headers=headers,timeout=10)
 if teams_response.ok:
  teams=teams_response.json()
  if teams:
   st.dataframe(teams,use_container_width=True)
-  selected=st.selectbox('Team',teams,format_func=lambda t:f"{t['name']} (#{t['id']})",key='managed_team')
+  selected=st.selectbox('Select a Team',teams,format_func=lambda t:f"{t['name']} (#{t['id']})",key='managed_team')
   with st.form('team-settings'):
    new_rpm=st.number_input('RPM',1,100000,int(selected['rpm']))
    new_budget=st.number_input('Budget INR',0.01,10000000.0,float(selected['budget_inr']))
@@ -39,23 +51,42 @@ if teams_response.ok:
    save_team=st.form_submit_button('Save team settings')
   if save_team:
    result=requests.patch(f"{base}/api/teams/{selected['id']}",headers=headers,json={'rpm':new_rpm,'budget_inr':new_budget,'token_budget':new_tokens,'policy':new_policy},timeout=10)
-   st.success('Saved') if result.ok else st.error(result.text)
+   if result.ok:
+    st.session_state['team_settings_flash']=True
+    st.rerun()
+   else:
+    st.error(result.text)
   keys_response=requests.get(f"{base}/api/teams/{selected['id']}/keys",headers=headers,timeout=10)
   if keys_response.ok:
    keys=keys_response.json(); st.dataframe(keys,use_container_width=True)
+   st.markdown('''<style>
+   .st-key-create_api_key button {background-color:#198754;color:white;border-color:#198754;}
+   .st-key-create_api_key button:hover {background-color:#157347;color:white;border-color:#146c43;}
+   .st-key-deactivate_api_key button {background-color:#dc3545;color:white;border-color:#dc3545;}
+   .st-key-deactivate_api_key button:hover {background-color:#bb2d3b;color:white;border-color:#b02a37;}
+   </style>''',unsafe_allow_html=True)
    with st.form('new-team-key'):
     label=st.text_input('New key label','rotated')
-    create_key=st.form_submit_button('Create API key')
+    create_key=st.form_submit_button('Create API key',key='create_api_key')
    if create_key:
     result=requests.post(f"{base}/api/teams/{selected['id']}/keys",headers=headers,json={'label':label},timeout=10)
-    if result.ok: st.success('Copy this key now; it is only shown once.'); st.code(result.json()['api_key'])
-    else: st.error(result.text)
+    if result.ok:
+     created=result.json()
+     st.session_state['key_action_flash']=f"Created key #{created['id']} ({created['label']}) for {selected['name']}."
+     st.session_state['new_api_key_once']=created['api_key']
+     st.rerun()
+    else:
+     st.error(result.text)
    active_keys=[k for k in keys if k['active']]
    if active_keys:
     revoke=st.selectbox('Deactivate key',active_keys,format_func=lambda k:f"{k['label']} (#{k['id']})")
-    if st.button('Deactivate selected key'):
+    if st.button('Deactivate API key',key='deactivate_api_key'):
      result=requests.patch(f"{base}/api/keys/{revoke['id']}",headers=headers,json={'active':False},timeout=10)
-     st.success('Key deactivated') if result.ok else st.error(result.text)
+     if result.ok:
+      st.session_state['key_action_flash']=f"Deactivated key #{revoke['id']} ({revoke['label']}) for {selected['name']}."
+      st.rerun()
+     else:
+      st.error(result.text)
  else: st.info('No teams yet.')
 else: st.error(teams_response.text)
 
@@ -81,6 +112,7 @@ if approval_response.ok:
    else: st.error(result.text)
 else: st.error(approval_response.text)
 
+st.divider()
 st.subheader('Prompt registry')
 with st.form('prompt'):
  pname=st.text_input('Prompt name'); template=st.text_area('Template (Python format variables)'); create=st.form_submit_button('Create new immutable version')
@@ -95,8 +127,12 @@ if prompts_response.ok and prompts_response.json():
  selected_version=st.selectbox('Version',selected_prompt['versions'])
  if st.button('Promote version'):
   result=requests.post(f"{base}/api/prompts/{selected_prompt['name']}/promote/{selected_version}",headers=headers,timeout=10)
-  st.success('Promoted') if result.ok else st.error(result.text)
+  if result.ok:
+   st.success('Prompt version promoted.')
+  else:
+   st.error(result.text)
 
+st.divider()
 st.subheader('Experiments')
 with st.form('experiment-create'):
  exp_name=st.text_input('Experiment name')
@@ -128,4 +164,20 @@ if exp_response.ok:
     submit_feedback=st.form_submit_button('Record experiment feedback')
    if submit_feedback:
     result=requests.post(f"{base}/api/experiments/{experiment['id']}/feedback",headers=headers,json={'request_id':feedback_request,'variant':feedback_variant,'score':feedback_score},timeout=10)
-    st.success('Feedback recorded') if result.ok else st.error(result.text)
+    if result.ok:
+     st.session_state['experiment_feedback_flash']=True
+     st.rerun()
+    else:
+     st.error(result.text)
+   feedback_response=requests.get(f"{base}/api/experiments/{experiment['id']}/feedback",headers=headers,timeout=10)
+   if feedback_response.ok:
+    feedback_rows=feedback_response.json()
+    st.caption('Recorded feedback')
+    if feedback_rows:
+     st.dataframe(feedback_rows,use_container_width=True,hide_index=True)
+    else:
+     st.caption('No feedback recorded yet.')
+   else:
+    st.error(feedback_response.text)
+
+st.divider()
