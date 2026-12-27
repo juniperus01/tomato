@@ -7,7 +7,6 @@ from shared.models import Order, RefundApproval
 from shared.config import settings
 
 create_schema()
-client=OpenAI(base_url=settings.gateway_url+'/v1',api_key=os.getenv('AGENT_API_KEY',''))
 TOOLS=[
  {'type':'function','function':{'name':'get_order','description':'Fetch an order by ID','parameters':{'type':'object','properties':{'order_id':{'type':'string'}},'required':['order_id']}}},
  {'type':'function','function':{'name':'check_refund_policy','description':'Check refund eligibility using deterministic business rules','parameters':{'type':'object','properties':{'order_id':{'type':'string'}},'required':['order_id']}}},
@@ -66,6 +65,7 @@ def wait_for_refund_decision(order_id):
   time.sleep(min(max(0.1,settings.refund_approval_poll_seconds),remaining))
 
 def main():
+ client=OpenAI(base_url=settings.gateway_url+'/v1',api_key=os.getenv('AGENT_API_KEY',''))
  messages=[{'role':'system','content':'You are Tomato refund support. Inspect orders and policy before action. Never issue a refund unless check_refund_policy says eligible. Escalate uncertain cases.'},{'role':'user','content':input('Customer: ')}]
  for _ in range(5):
   res=client.chat.completions.create(model='auto',messages=messages,tools=TOOLS,tool_choice='auto')

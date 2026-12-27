@@ -12,7 +12,7 @@ from shared.redis_client import r as redis_client
 from shared.models import (Team, APIKey, Trace, Prompt, PromptVersion,
                            Experiment, ExperimentFeedback, EvalDataset,
                            EvalCase, EvalRun, EvalResult, ShadowResult)
-from shared.models import RefundApproval
+from shared.models import Order, RefundApproval
 from shared.security import issue_key, hash_key
 from shared.config import settings
 from shared.config import validate_production_config
@@ -362,6 +362,39 @@ def list_refund_approvals(status:str='pending',authorization:str|None=Header(def
     query=select(RefundApproval).order_by(RefundApproval.created_at.desc())
     if status!='all': query=query.where(RefundApproval.status==status)
     return [{'id':a.id,'order_id':a.order_id,'amount_inr':a.amount_inr,'status':a.status,'request_reason':a.request_reason,'decision_reason':a.decision_reason,'reviewer':a.reviewer,'created_at':a.created_at.isoformat(),'reviewed_at':a.reviewed_at.isoformat() if a.reviewed_at else None} for a in db.scalars(query).all()]
+
+
+@app.post('/api/refund-approvals/simulate')
+def simulate_refund_request(payload:dict,authorization:str|None=Header(default=None),db:Session=Depends(get_db)):
+    admin(authorization)
+    order_id=str(payload.get('order_id','')).strip()
+    customer_name=str(payload.get('customer_name','')).strip()
+    submitter=str(payload.get('submitter','')).strip()
+    reason=str(payload.get('reason','')).strip()
+    status=payload.get('order_status','delivered')
+    try:
+        amount=float(payload.get('amount_inr',0))
+        days_since_delivery=int(payload.get('days_since_delivery',0))
+    except (TypeError,ValueError):
+        raise HTTPException(400,'Amount and days since delivery must be valid numbers')
+    if not order_id.startswith('SIM-') or len(order_id)>40:
+        raise HTTPException(400,'Simulation order ID must start with SIM- and be at most 40 characters')
+    if not customer_name or len(customer_name)>120 or not submitter or len(submitter)>120:
+        raise HTTPException(400,'Customer and team/user names are required and must be at most 120 characters')
+    if not math.isfinite(amount) or amount<=0 or days_since_delivery<0:
+        raise HTTPException(400,'Amount must be positive and days since delivery cannot be negative')
+    if status not in ('delivered','missing'):
+        raise HTTPException(400,'Order status must be delivered or missing')
+    if db.get(Order,order_id):
+        raise HTTPException(409,'Simulation order ID already exists')
+    order=Order(id=order_id,customer_name=customer_name,amount=amount,status=status,
+                days_since_delivery=days_since_delivery,
+                reason=f'{submitter}: {reason}'[:200])
+    db.add(order); db.commit()
+    # Reuse the refund agent's deterministic policy and approval behavior.
+    from agent.refund_agent import tool as refund_tool
+    result=refund_tool('issue_refund',{'order_id':order_id})
+    return {'order_id':order_id,'submitter':submitter,**result}
 
 
 @app.post('/api/refund-approvals/{approval_id}/decision')

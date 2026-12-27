@@ -12,6 +12,14 @@ if new_api_key:
  st.code(new_api_key)
 if st.session_state.pop('experiment_feedback_flash', False):
  st.success('Feedback recorded.')
+refund_simulation_result=st.session_state.pop('refund_simulation_result', None)
+if refund_simulation_result:
+ if refund_simulation_result.get('approval_pending'):
+  st.success(f"Simulation created pending approval #{refund_simulation_result['approval_id']} for order {refund_simulation_result['order_id']}.")
+ elif refund_simulation_result.get('issued'):
+  st.info(f"Simulation for order {refund_simulation_result['order_id']} was eligible and auto-issued under the ₹2,000 approval threshold.")
+ else:
+  st.warning(f"Simulation for order {refund_simulation_result['order_id']} did not qualify: {refund_simulation_result.get('reason','No refund was issued.')}")
 def configured_value(name,default):
  value=os.getenv(name)
  if value: return value
@@ -111,6 +119,30 @@ if approval_response.ok:
     st.rerun()
    else: st.error(result.text)
 else: st.error(approval_response.text)
+
+st.subheader('Simulate refund request')
+st.caption('Admin-only mock scenario. This creates a mock order and applies refund policy; it does not issue a real payment or send provider traffic.')
+with st.form('refund-simulation'):
+ simulation_order_id=st.text_input('Simulation order ID (must start with SIM-)')
+ simulation_submitter=st.text_input('Team or user submitting the request')
+ simulation_customer=st.text_input('Customer name')
+ simulation_amount=st.number_input('Refund amount (INR)',min_value=0.01,value=2500.0,step=100.0)
+ simulation_status=st.selectbox('Order status',['delivered','missing'])
+ simulation_days=st.number_input('Days since delivery',min_value=0,max_value=3650,value=2,step=1)
+ simulation_reason=st.text_input('Refund reason','Damaged item')
+ simulate_refund=st.form_submit_button('Simulate refund request')
+if simulate_refund:
+ result=requests.post(base+'/api/refund-approvals/simulate',headers=headers,json={
+  'order_id':simulation_order_id,'submitter':simulation_submitter,
+  'customer_name':simulation_customer,'amount_inr':simulation_amount,
+  'order_status':simulation_status,'days_since_delivery':simulation_days,
+  'reason':simulation_reason,
+ },timeout=10)
+ if result.ok:
+  st.session_state['refund_simulation_result']=result.json()
+  st.rerun()
+ else:
+  st.error(result.text)
 
 st.divider()
 st.subheader('Prompt registry')
