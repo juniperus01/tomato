@@ -59,6 +59,7 @@ services:
     env_file: .env
     environment:
       PLATFORM_URL: http://platform:8001
+      MCP_URL: http://mcp-server:8002/mcp
     ports: ['8501:8501']
-    depends_on: [platform]
+    depends_on: [platform, mcp-server]
 volumes: {pgdata: {}}

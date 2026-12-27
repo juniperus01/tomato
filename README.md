@@ -179,6 +179,12 @@ defaults to yesterday. Connect an MCP client to `http://localhost:8002/mcp`
 with `Authorization: Bearer $MCP_TOKEN`. The endpoint returns only aggregate
 trace metrics and is read-only.
 
+The Streamlit admin UI includes an **MCP client playground** for connecting,
+listing tools, and calling them. Set `MCP_URL` to the MCP service's `/mcp`
+endpoint and `MCP_TOKEN` in the UI environment or Streamlit secrets; never put
+the token in source control. The playground only exposes the MCP service's
+read-only analytics tools.
+
 ## Experiments and evaluations
 
 Create an A/B experiment through `POST /api/experiments` using two variants

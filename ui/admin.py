@@ -1,4 +1,6 @@
-import streamlit as st, requests, os, json
+import asyncio, streamlit as st, requests, os, json
+from mcp import ClientSession
+from mcp.client.streamable_http import streamablehttp_client
 st.set_page_config(page_title='Tomato AI Platform',layout='wide')
 st.title('🍅 Tomato AI Platform')
 if st.session_state.pop('team_settings_flash', False):
@@ -25,6 +27,18 @@ def configured_value(name,default):
  if value: return value
  try: return st.secrets.get(name,default)
  except (FileNotFoundError,AttributeError): return default
+async def list_mcp_tools(url,token):
+ async with streamablehttp_client(url,headers={'Authorization':f'Bearer {token}'},timeout=10,sse_read_timeout=15) as (read_stream,write_stream,_):
+  async with ClientSession(read_stream,write_stream) as session:
+   await session.initialize()
+   tools=await session.list_tools()
+   return [tool.model_dump(mode='json',by_alias=True) for tool in tools.tools]
+async def call_mcp_tool(url,token,name,arguments):
+ async with streamablehttp_client(url,headers={'Authorization':f'Bearer {token}'},timeout=10,sse_read_timeout=15) as (read_stream,write_stream,_):
+  async with ClientSession(read_stream,write_stream) as session:
+   await session.initialize()
+   result=await session.call_tool(name,arguments)
+   return result.model_dump(mode='json',by_alias=True)
 base=configured_value('PLATFORM_URL','http://localhost:8001'); token=configured_value('ADMIN_TOKEN','change-me')
 headers={'Authorization':f'Bearer {token}'}
 try:
@@ -43,7 +57,6 @@ with st.form('team'):
   if result.ok: st.success('Team created. Copy this key now:'); st.code(result.json()['api_key'])
   else: st.error(result.text)
 
-st.divider()
 st.subheader('Teams, budgets, policies and keys')
 teams_response=requests.get(base+'/api/teams',headers=headers,timeout=10)
 if teams_response.ok:
@@ -165,6 +178,7 @@ if prompts_response.ok and prompts_response.json():
    st.error(result.text)
 
 st.divider()
+
 st.subheader('Experiments')
 with st.form('experiment-create'):
  exp_name=st.text_input('Experiment name')
@@ -213,3 +227,39 @@ if exp_response.ok:
     st.error(feedback_response.text)
 
 st.divider()
+
+st.subheader('MCP client playground')
+st.caption('Connect to Tomato MCP, inspect its tools, and call the read-only analytics tools from this UI.')
+mcp_url=configured_value('MCP_URL','http://localhost:8002/mcp')
+mcp_token=configured_value('MCP_TOKEN','')
+st.caption(f'MCP endpoint: {mcp_url}')
+if not mcp_token:
+ st.info('Set MCP_TOKEN in the Streamlit app secrets or environment to enable the MCP client.')
+else:
+ if st.button('Connect and list MCP tools',key='connect_mcp'):
+  try:
+   st.session_state['mcp_tools']=asyncio.run(list_mcp_tools(mcp_url,mcp_token))
+   st.success(f"Connected. Found {len(st.session_state['mcp_tools'])} tools.")
+  except Exception as exc:
+   st.error(f'MCP connection failed ({type(exc).__name__}). Check MCP_URL, MCP_TOKEN, and service availability.')
+ mcp_tools=st.session_state.get('mcp_tools',[])
+ if mcp_tools:
+  tool_names=[tool['name'] for tool in mcp_tools]
+  chosen_tool_name=st.selectbox('MCP tool',tool_names,key='mcp_tool_choice')
+  chosen_tool=next(tool for tool in mcp_tools if tool['name']==chosen_tool_name)
+  with st.expander('Tool description and input schema'):
+   st.write(chosen_tool.get('description',''))
+   st.json(chosen_tool.get('inputSchema',{}))
+  tool_arguments_text=st.text_area('Tool arguments (JSON)',value='{}',key='mcp_tool_arguments')
+  if st.button('Call MCP tool',key='call_mcp_tool'):
+   try:
+    tool_arguments=json.loads(tool_arguments_text)
+    if not isinstance(tool_arguments,dict):
+     st.error('Tool arguments must be a JSON object.')
+    else:
+     tool_result=asyncio.run(call_mcp_tool(mcp_url,mcp_token,chosen_tool_name,tool_arguments))
+     st.json(tool_result)
+   except json.JSONDecodeError as exc:
+    st.error(f'Invalid JSON arguments: {exc}')
+   except Exception as exc:
+    st.error(f'MCP tool call failed ({type(exc).__name__}). Check the input and service availability.')
