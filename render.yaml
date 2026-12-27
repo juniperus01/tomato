@@ -68,3 +68,5 @@ services:
         sync: false
       - key: MCP_TOKEN
         sync: false
+      - key: MCP_ALLOWED_HOSTS
+        value: tomato-mcp.onrender.com,mcp-server:8002,localhost:8002,127.0.0.1:8002

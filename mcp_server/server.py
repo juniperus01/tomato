@@ -5,6 +5,7 @@ import os
 from datetime import date, datetime, time, timedelta
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 from sqlalchemy import func, select
 
 from shared.db import SessionLocal, create_schema
@@ -12,7 +13,19 @@ from shared.config import validate_production_config
 from shared.models import Team, Trace
 
 
-mcp = FastMCP('Tomato analytics')
+allowed_hosts = [
+    host.strip() for host in os.getenv(
+        'MCP_ALLOWED_HOSTS',
+        'tomato-mcp.onrender.com,mcp-server:8002,localhost:8002,127.0.0.1:8002',
+    ).split(',') if host.strip()
+]
+mcp = FastMCP(
+    'Tomato analytics',
+    transport_security=TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=allowed_hosts,
+    ),
+)
 create_schema()
 
 
