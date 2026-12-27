@@ -29,7 +29,14 @@ def tool(name,args):
    if order.refund_status=='issued':
     return {'issued':True,'already_issued':True,'amount':order.amount,'order_id':order.id}
    eligible=order.status=='delivered' and order.days_since_delivery<=7 and order.refund_status=='none'
-   if not eligible: return {'issued':False,'reason':'Policy check failed'}
+   if not eligible:
+    if order.refund_status=='none':
+     order.refund_status='rejected'
+     db.commit()
+    if order.status!='delivered': reason='Order is not marked delivered.'
+    elif order.days_since_delivery>7: reason='Order is outside the 7-day refund window.'
+    else: reason='Order is not eligible for a refund under the current policy.'
+    return {'issued':False,'approval_rejected':True,'reason':reason,'order_id':order.id}
    approval=None
    if order.amount>2000:
     approval=db.scalar(select(RefundApproval).where(RefundApproval.order_id==order.id))

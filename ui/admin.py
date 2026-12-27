@@ -184,24 +184,20 @@ if teams_response.ok:
 else: st.error(teams_response.text)
 
 st.divider(); st.subheader('Refund Requests Status')
-st.caption('Track refund requests that required human review, including the request reason and reviewer decision note.')
-refund_status_response=requests.get(base+'/api/refund-approvals',headers=headers,params={'status':'all'},timeout=10)
+st.caption('Track policy-rejected, automatically issued, and human-reviewed refund requests. Approver distinguishes policy decisions from human reviewers.')
+refund_status_response=requests.get(base+'/api/refund-requests/status',headers=headers,timeout=10)
 if refund_status_response.ok:
  refund_requests=refund_status_response.json()
  if refund_requests:
-  status_labels={'pending':'Processing','approved':'Approved','rejected':'Rejected'}
   status_rows=[]
   for refund in refund_requests:
-   status=refund.get('status','pending')
    status_rows.append({
     'Order ID':refund.get('order_id'),
     'Amount (INR)':refund.get('amount_inr'),
-    'Status':status_labels.get(status,status.title()),
+    'Status':refund.get('status'),
     'Request reason':refund.get('request_reason') or 'No request reason recorded.',
-    'Reviewer reasoning':refund.get('decision_reason') or ('Awaiting human review.' if status=='pending' else 'No reviewer note recorded.'),
-    'Reviewer':refund.get('reviewer') or ('—' if status=='pending' else 'Admin'),
-    'Created':refund.get('created_at'),
-    'Reviewed':refund.get('reviewed_at') or '—',
+    'Decision reasoning':refund.get('decision_reason'),
+    'Approver':refund.get('approver'),
    })
   st.dataframe(status_rows,use_container_width=True,hide_index=True)
  else:

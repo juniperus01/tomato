@@ -364,6 +364,51 @@ def list_refund_approvals(status:str='pending',authorization:str|None=Header(def
     return [{'id':a.id,'order_id':a.order_id,'amount_inr':a.amount_inr,'status':a.status,'request_reason':a.request_reason,'decision_reason':a.decision_reason,'reviewer':a.reviewer,'created_at':a.created_at.isoformat(),'reviewed_at':a.reviewed_at.isoformat() if a.reviewed_at else None} for a in db.scalars(query).all()]
 
 
+@app.get('/api/refund-requests/status')
+def refund_request_statuses(authorization:str|None=Header(default=None),db:Session=Depends(get_db)):
+    admin(authorization)
+    rows=[]
+    seen_order_ids=set()
+    status_labels={'pending':'Processing','approved':'Approved','rejected':'Rejected'}
+    approvals=db.scalars(select(RefundApproval).order_by(RefundApproval.created_at.desc())).all()
+    for approval in approvals:
+        seen_order_ids.add(approval.order_id)
+        rows.append({
+            'order_id':approval.order_id,
+            'amount_inr':approval.amount_inr,
+            'status':status_labels.get(approval.status,approval.status.title()),
+            'request_reason':approval.request_reason or 'No request reason recorded.',
+            'decision_reason':approval.decision_reason or (
+                'Awaiting human review.' if approval.status=='pending' else 'No reviewer note recorded.'
+            ),
+            'approver':approval.reviewer or (
+                'Awaiting reviewer' if approval.status=='pending' else 'Admin'
+            ),
+        })
+    finalized_orders=db.scalars(select(Order).where(Order.refund_status.in_(('issued','rejected')))).all()
+    for order in finalized_orders:
+        if order.id in seen_order_ids:
+            continue
+        rejected=order.refund_status=='rejected'
+        if rejected and order.status!='delivered':
+            reason='Order is not marked delivered.'
+        elif rejected and order.days_since_delivery>7:
+            reason='Order is outside the 7-day refund window.'
+        elif rejected:
+            reason='Order is not eligible for a refund under the current policy.'
+        else:
+            reason='Eligible refund automatically issued under the ₹2,000 approval threshold.'
+        rows.append({
+            'order_id':order.id,
+            'amount_inr':order.amount,
+            'status':'Rejected' if rejected else 'Approved',
+            'request_reason':order.reason or 'No request reason recorded.',
+            'decision_reason':reason,
+            'approver':'Refund policy' if rejected else 'Automatic policy',
+        })
+    return rows
+
+
 @app.post('/api/refund-approvals/simulate')
 def simulate_refund_request(payload:dict,authorization:str|None=Header(default=None),db:Session=Depends(get_db)):
     admin(authorization)
